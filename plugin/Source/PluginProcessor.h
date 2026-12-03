@@ -10,7 +10,7 @@ namespace ids
                           target = "target", shapeSpeed = "shapeSpeed", shapeBoost = "shapeBoost", shapeCut = "shapeCut", shapeDynamic = "shapeDynamic", shapeLo = "shapeLo", shapeHi = "shapeHi",
                           comp = "comp", compAuto = "compAuto", compChar = "compChar", deess = "deess", deessThresh = "deessThresh", deessMode = "deessMode", bypass = "bypass", matchBypass = "matchBypass",
                           eqLow = "eqLow", eqMid = "eqMid", eqHigh = "eqHigh", eqLoHz = "eqLoHz", eqMidHz = "eqMidHz", eqHiHz = "eqHiHz", eqChar = "eqChar", eqAir = "eqAir", airMode = "airMode",
-                          sat = "sat", satMode = "satMode", satLo = "satLo", satHi = "satHi", satTrim = "satTrim", satMix = "satMix", delta = "delta", stereo = "stereo", stereoOn = "onStereo", eqCut = "eqCut", tuneSpeed = "tuneSpeed", tuneKey = "tuneKey", tuneScale = "tuneScale", tuneHum = "tuneHum";
+                          sat = "sat", satMode = "satMode", satLo = "satLo", satHi = "satHi", satTrim = "satTrim", satMix = "satMix", satQ = "satQ", delta = "delta", stereo = "stereo", stereoOn = "onStereo", eqCut = "eqCut", tuneSpeed = "tuneSpeed", tuneKey = "tuneKey", tuneScale = "tuneScale", tuneHum = "tuneHum";
     // per-module power (indexed by smpl::Module id)
     inline const char* moduleOn (int id)
     {
@@ -86,7 +86,7 @@ private:
         std::atomic<float>* comp; std::atomic<float>* compAuto; std::atomic<float>* compChar;
         std::atomic<float>* deess; std::atomic<float>* deessThresh; std::atomic<float>* deessMode; std::atomic<float>* bypass; std::atomic<float>* matchBypass;
         std::atomic<float>* eqLow; std::atomic<float>* eqMid; std::atomic<float>* eqHigh; std::atomic<float>* eqLoHz; std::atomic<float>* eqMidHz; std::atomic<float>* eqHiHz; std::atomic<float>* eqChar;
-        std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* delta; std::atomic<float>* satLo; std::atomic<float>* satHi; std::atomic<float>* satTrim; std::atomic<float>* satMix; std::atomic<float>* eqAir; std::atomic<float>* airMode;
+        std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* delta; std::atomic<float>* satLo; std::atomic<float>* satHi; std::atomic<float>* satTrim; std::atomic<float>* satMix; std::atomic<float>* eqAir; std::atomic<float>* airMode; std::atomic<float>* satQ;
     } raw {};
     std::atomic<float>* stereoAmt = nullptr; std::atomic<float>* stereoOn = nullptr;   // FX
     std::array<std::atomic<float>*, smpl::kNumModules> modOn {};
@@ -95,7 +95,7 @@ private:
         std::atomic<float>* comp; std::atomic<float>* compAuto; std::atomic<float>* compChar; std::atomic<float>* deess; std::atomic<float>* deessThresh; std::atomic<float>* deessMode;
         std::atomic<float>* eqCut; std::atomic<float>* eqLow; std::atomic<float>* eqMid; std::atomic<float>* eqHigh; std::atomic<float>* eqLoHz; std::atomic<float>* eqMidHz; std::atomic<float>* eqHiHz;
         std::atomic<float>* eqChar; std::atomic<float>* eqAir; std::atomic<float>* airMode;
-        std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* satLo; std::atomic<float>* satHi; std::atomic<float>* satTrim; std::atomic<float>* satMix;
+        std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* satLo; std::atomic<float>* satHi; std::atomic<float>* satTrim; std::atomic<float>* satMix; std::atomic<float>* satQ;
     } inst[2] {};
     std::atomic<float>* tSpeed = nullptr; std::atomic<float>* tKey = nullptr; std::atomic<float>* tScale = nullptr; std::atomic<float>* tHum = nullptr;
     static float cutHz (const Inst& r) { const float v = r.eqCut->load(); return v < 20 ? 0.0f : v; }

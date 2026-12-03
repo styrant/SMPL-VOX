@@ -69,6 +69,7 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
         p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { I (ids::satMode), 1 }, String ("Saturation Mode") + N, StringArray { "Clean", "Even", "Odd", "Crush", "Tube", "Class A", "Model B" }, 0));
         p.push_back (std::make_unique<P> (ParameterID { I (ids::satTrim), 1 }, String ("Saturation Trim") + N, NormalisableRange<float> (-12, 12, 0.1f), 0.0f, A().withStringFromValueFunction (eqDb)));
         p.push_back (std::make_unique<P> (ParameterID { I (ids::satMix), 1 }, String ("Saturation Mix") + N, NormalisableRange<float> (0, 100, 0.1f), 100.0f, A().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { I (ids::satQ), 1 }, String ("Saturation Quality") + N, StringArray { "2x", "4x", "8x" }, 1));
         {
             NormalisableRange<float> fr (20, 20000); fr.setSkewForCentre (630);   // log-like: 630 Hz is the geometric centre of 20 Hz..20 kHz
             auto hz = [] (float v, int) { return v >= 1000 ? String (v / 1000, 1) + " kHz" : String (roundToInt (v)) + " Hz"; };
@@ -116,14 +117,14 @@ SmplLvlProcessor::SmplLvlProcessor()
             apvts.getRawParameterValue (ids::eqLoHz), apvts.getRawParameterValue (ids::eqMidHz), apvts.getRawParameterValue (ids::eqHiHz), apvts.getRawParameterValue (ids::eqChar),
             apvts.getRawParameterValue (ids::sat), apvts.getRawParameterValue (ids::satMode), apvts.getRawParameterValue (ids::delta),
             apvts.getRawParameterValue (ids::satLo), apvts.getRawParameterValue (ids::satHi), apvts.getRawParameterValue (ids::satTrim), apvts.getRawParameterValue (ids::satMix),
-            apvts.getRawParameterValue (ids::eqAir), apvts.getRawParameterValue (ids::airMode) };
+            apvts.getRawParameterValue (ids::eqAir), apvts.getRawParameterValue (ids::airMode), apvts.getRawParameterValue (ids::satQ) };
     for (int id = 0; id < smpl::kNumModules; ++id) modOn[(size_t) id] = apvts.getRawParameterValue (ids::moduleOn (id));
     for (int i = 0; i < 2; ++i)
     {
         auto g = [&] (const char* id) { return apvts.getRawParameterValue (i ? String (id) + "2" : String (id)); };
         inst[i] = { g (ids::comp), g (ids::compAuto), g (ids::compChar), g (ids::deess), g (ids::deessThresh), g (ids::deessMode),
                     g (ids::eqCut), g (ids::eqLow), g (ids::eqMid), g (ids::eqHigh), g (ids::eqLoHz), g (ids::eqMidHz), g (ids::eqHiHz), g (ids::eqChar), g (ids::eqAir), g (ids::airMode),
-                    g (ids::sat), g (ids::satMode), g (ids::satLo), g (ids::satHi), g (ids::satTrim), g (ids::satMix) };
+                    g (ids::sat), g (ids::satMode), g (ids::satLo), g (ids::satHi), g (ids::satTrim), g (ids::satMix), g (ids::satQ) };
     }
     tSpeed = apvts.getRawParameterValue (ids::tuneSpeed); tKey = apvts.getRawParameterValue (ids::tuneKey); tScale = apvts.getRawParameterValue (ids::tuneScale); tHum = apvts.getRawParameterValue (ids::tuneHum);
     stereoAmt = apvts.getRawParameterValue (ids::stereo); stereoOn = apvts.getRawParameterValue (ids::stereoOn);
@@ -179,7 +180,7 @@ void SmplLvlProcessor::run (AudioBuffer<float>& buffer, bool forceBypass)
     p.eqAir = raw.eqAir->load() / 100.0f; p.airMode = (int) raw.airMode->load();
     p.satAmount = raw.sat->load() / 100.0f;
     p.satMode = (int) raw.satMode->load();
-    p.satTrimDb = raw.satTrim->load(); p.satMix = raw.satMix->load() / 100.0f;
+    p.satTrimDb = raw.satTrim->load(); p.satMix = raw.satMix->load() / 100.0f; p.satOS = 2 << (int) raw.satQ->load();
     p.satLoHz = raw.satLo->load(); p.satHiHz = raw.satHi->load();
     p.delta = (int) raw.delta->load();
     p.matchedBypass = raw.matchBypass->load() > 0.5f;
@@ -206,7 +207,7 @@ void SmplLvlProcessor::run (AudioBuffer<float>& buffer, bool forceBypass)
         p2.eqLoHz = r.eqLoHz->load(); p2.eqMidHz = r.eqMidHz->load(); p2.eqHiHz = r.eqHiHz->load(); p2.eqMode = (int) r.eqChar->load();
         p2.eqAir = r.eqAir->load() / 100.0f; p2.airMode = (int) r.airMode->load();
         p2.satAmount = r.sat->load() / 100.0f; p2.satMode = (int) r.satMode->load();
-        p2.satTrimDb = r.satTrim->load(); p2.satMix = r.satMix->load() / 100.0f; p2.satLoHz = r.satLo->load(); p2.satHiHz = r.satHi->load();
+        p2.satTrimDb = r.satTrim->load(); p2.satMix = r.satMix->load() / 100.0f; p2.satOS = 2 << (int) r.satQ->load(); p2.satLoHz = r.satLo->load(); p2.satHiHz = r.satHi->load();
         if (off (smpl::kComp2))  p2.compDb = 0;
         if (off (smpl::kDeEss2)) p2.deessAmount = 0;
         if (off (smpl::kEq2))    { p2.eqLowDb = p2.eqMidDb = p2.eqHighDb = 0; p2.eqMode = 0; p2.eqAir = 0; p2.eqCutHz = 0; }
@@ -279,7 +280,7 @@ StringArray SmplLvlProcessor::moduleParams (int id)
         case smpl::kDeEss:  a = { ids::deess, ids::deessThresh, ids::deessMode }; break;
         case smpl::kEq:     a = { ids::eqCut, ids::eqLow, ids::eqMid, ids::eqHigh, ids::eqLoHz, ids::eqMidHz, ids::eqHiHz, ids::eqChar, ids::eqAir, ids::airMode }; break;
         case smpl::kTune:   a = { ids::tuneSpeed, ids::tuneKey, ids::tuneScale, ids::tuneHum }; break;
-        case smpl::kSat:    a = { ids::sat, ids::satMode, ids::satLo, ids::satHi, ids::satTrim, ids::satMix }; break;
+        case smpl::kSat:    a = { ids::sat, ids::satMode, ids::satLo, ids::satHi, ids::satTrim, ids::satMix, ids::satQ }; break;
         default: break;
     }
     if (smpl::instanceOf (id)) for (auto& s : a) s << "2";

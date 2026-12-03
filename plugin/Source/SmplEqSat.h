@@ -182,22 +182,13 @@ private:
 class Saturator
 {
 public:
-    static constexpr int kMaxCh = 2, kTaps = 47, kLatency = (kTaps - 1) / 2;
+    static constexpr int kMaxCh = 2, kHalf = 16, kMaxOS = 8, kZ = 2 * kHalf * kMaxOS + 1, kLatency = 2 * kHalf;   // each filter delays kHalf base samples at any factor
     enum Mode { clean = 0, even = 1, odd = 2, crush = 3, tube = 4, classA = 5, modelB = 6 };
 
     void prepare (double sampleRate)
     {
         sr = sampleRate;
-        // half-band low-pass, cutoff at the base-rate Nyquist, Blackman window
-        const int M = kTaps - 1;
-        double sum = 0;
-        for (int i = 0; i < kTaps; ++i)
-        {
-            const double n = i - M / 2.0, s = n == 0 ? 0.5 : std::sin (3.14159265358979323846 * 0.5 * n) / (3.14159265358979323846 * n);
-            const double w = 0.42 - 0.5 * std::cos (2 * 3.14159265358979323846 * i / M) + 0.08 * std::cos (4 * 3.14159265358979323846 * i / M);
-            h[(size_t) i] = s * w; sum += h[(size_t) i];
-        }
-        for (auto& v : h) v /= sum;
+        buildFilter();
         aLev = 1 - std::exp (-1.0 / (0.3 * sr));
         moveDecay = std::exp (-1.0 / (0.25 * sr));
         aMix = 1 - std::exp (-1.0 / (0.003 * sr));
@@ -207,7 +198,6 @@ public:
         classAEq[0][0] = peak (46.5, 0.449, 3.135); classAEq[0][1] = peak (1367.6, 1.350, 0.531); classAEq[0][2] = peak (4378.5, 0.543, -3.078); classAEq[0][3] = peak (15266.3, 0.660, 8.784);   // A-Class Vocal (Mod) tone, fitted to its -24 dB sweeps
         classAEq[1][0] = peak (41.9, 1.686, 1.131); classAEq[1][1] = peak (2021.2, 0.992, -2.135); classAEq[1][2] = peak (5229.2, 0.548, -7.658); classAEq[1][3] = peak (10196.5, 0.200, 9.244);   // A-Class Vocal (Rec) tone -> MODEL B
         caAtt = 1 - std::exp (-1.0 / (0.0005 * sr)); caA = -1;
-        caMsA = 1 - std::exp (-1.0 / (0.02 * 2 * sr));   // runs at the 2x rate
         reset();
     }
 
@@ -220,6 +210,14 @@ public:
     }
 
     int latency() const { return kLatency; }
+
+    // oversampling factor 2, 4 or 8 (latency is the same at every factor)
+    void setOversampling (int f)
+    {
+        f = f >= 8 ? 8 : f >= 4 ? 4 : 2;
+        if (f == os) return;
+        os = f; buildFilter(); for (auto& c : zh) c.fill (0); zpos.fill (0); cleanA = tubeA = caA = -1;
+    }
 
     // trimDb: drive into the curve only (the curve's output is scaled back, so it changes grit, not level; CLASS A / MODEL B:
     // after their level stage). mix: wet/dry blend against the latency-matched dry (no filtering on it, so no comb filtering).
@@ -246,33 +244,33 @@ public:
             double xp = 0;
             if (caOn) { xp = caShelf (x[c], caPre[(size_t) c], false); caPreH[(size_t) c][(size_t) pos] = xp; classALevel (xp, c); }   // CLASS A / MODEL B: treble lift, then the level stage
             // polyphase 2x upsampling: two oversampled values per input sample
-            double up[2];
-            for (int ph = 0; ph < 2; ++ph)
+            double up[kMaxOS];
+            for (int ph = 0; ph < os; ++ph)
             {
                 double acc = 0;
-                for (int k = ph, j = 0; k < kTaps; k += 2, ++j) acc += h[(size_t) k] * X[(size_t) ((pos - j + kHist) % kHist)];
-                up[ph] = 2 * acc;
+                for (int k = ph, j = 0; k < nTaps; k += os, ++j) acc += h[(size_t) k] * X[(size_t) ((pos - j + kHist) % kHist)];
+                up[ph] = os * acc;
             }
-            double upP[2] = { 0, 0 };   // the pre-shelved signal, upsampled the same way (CLASS A / MODEL B curve input)
+            double upP[kMaxOS] {};   // the pre-shelved signal, upsampled the same way (CLASS A / MODEL B curve input)
             if (caOn)
-                for (int ph = 0; ph < 2; ++ph)
+                for (int ph = 0; ph < os; ++ph)
                 {
                     double acc = 0; const auto& XP = caPreH[(size_t) c];
-                    for (int k = ph, j = 0; k < kTaps; k += 2, ++j) acc += h[(size_t) k] * XP[(size_t) ((pos - j + kHist) % kHist)];
-                    upP[ph] = 2 * acc;
+                    for (int k = ph, j = 0; k < nTaps; k += os, ++j) acc += h[(size_t) k] * XP[(size_t) ((pos - j + kHist) % kHist)];
+                    upP[ph] = os * acc;
                 }
-            // nonlinearity at 2x, then decimate
+            // nonlinearity at the oversampled rate, then decimate
             auto& Z = zh[(size_t) c];
             if (mode == clean || (fading && prevMode == clean)) setClean (a);
             if (mode == tube || (fading && prevMode == tube)) setTube (a);
-            for (int ph = 0; ph < 2; ++ph)
+            for (int ph = 0; ph < os; ++ph)
             {
                 auto in = [&] (int m) { return isCa (m) ? upP[ph] : up[ph]; };
                 Z[(size_t) zpos[(size_t) c]] = fading ? shT (prevMode, in (prevMode), c) * (1 - wNew) + shT (mode, in (mode), c) * wNew : shT (mode, in (mode), c);
-                zpos[(size_t) c] = (zpos[(size_t) c] + 1) % kTaps;
+                zpos[(size_t) c] = (zpos[(size_t) c] + 1) % kZ;
             }
             double y = 0;
-            for (int k = 0; k < kTaps; ++k) y += h[(size_t) k] * Z[(size_t) ((zpos[(size_t) c] - 2 - k + 2 * kTaps) % kTaps)];   // decimate on the phase-0 sample: whole-sample latency
+            for (int k = 0; k < nTaps; ++k) y += h[(size_t) k] * Z[(size_t) ((zpos[(size_t) c] - os - k + 2 * kZ) % kZ)];   // decimate on the phase-0 sample: whole-sample latency
             { const double d = y - dcX[(size_t) c] + dcR * dcY[(size_t) c]; dcX[(size_t) c] = y; dcY[(size_t) c] = d; y = d; }   // 5 Hz DC block in every mode (asymmetric curves shift the wave's centre); always running so a mode change never starts from stale state
             {   // the Tube reference's small fixed tone: +1 dB around 60 Hz, -0.6 dB around 500 Hz and 3 kHz (always runs, weighted in/out)
                 const double wt = (mode == tube ? wNew : 0.0) + (fading && prevMode == tube ? 1 - wNew : 0.0);
@@ -322,41 +320,116 @@ public:
     static double curve (double u, double a, int mode) { return shape (u, a, mode); }
 
 private:
-    // CLEAN: fitted to a soft-knee tube-style saturator measured at five drive settings (SMPL Capture, Saturation type).
-    // u = G*x + B + v; s(u) = u / (1 + |u|^p)^(1/p). v is grid-blocking bias: it charges when u passes c and leaks back with tau,
-    // so loud passages push the stage asymmetric for a few ms (2nd harmonic) and quiet ones run cleaner.
-    struct CleanRow { double gDb, c, kc, tauMs, p, kDb, b; };
-    static constexpr CleanRow kClean[5] {
-        { 0.0000, 0.0195, 0.00064, 0.4467, 2.6680, 3.6140, -0.1350 },   // 20 %: refit for vocal levels (-24..-6 dB), was too odd-heavy at -18..-12
-        { 14.7267, 2.4287, 0.04319, 1.5720, 2.9435, -6.8918, -0.0900 },
-        { 23.3912, 3.0000, 0.03123, 3.0798, 2.9520, -11.6406, -0.0440 },
-        { 31.2406, 1.9270, 0.01874, 3.2534, 5.7935, -16.0270, -0.1440 },
-        { 38.3393, 2.2792, 0.00645, 8.7471, 5.0806, -20.0284, -0.0580 }
+    // CLEAN: one static curve fitted to every tone of the reference capture (Saturation type, drive 2..10, 100 Hz/300 Hz/1 kHz,
+    // -36..0 dBFS). Drive is input gain (+4 dB per knob step) with the output scaled back 2 dB per step, like the reference.
+    // The curve's bias follows the signal's peak (it walks negative once the peak passes kCTh), which keeps the clipped wave
+    // off-centre at every level: mostly 2nd harmonic below the knee, a fixed even-rich pattern when driven hard.
+    static constexpr int kCN = 801; static constexpr double kCLo = -8, kCStep = 0.02, kCBeta = 0.281296, kCTh = 0.611923, kCOff = -5.720431;
+    static constexpr double kCT[kCN] = {
+-1.106472, -1.106441, -1.106409, -1.106378, -1.106346, -1.106315, -1.106284, -1.106252, -1.106221, -1.106189,
+-1.106158, -1.106126, -1.106095, -1.106063, -1.106032, -1.106001, -1.105969, -1.105938, -1.105906, -1.105875,
+-1.105843, -1.105812, -1.105781, -1.105749, -1.105718, -1.105686, -1.105655, -1.105623, -1.105592, -1.105561,
+-1.105529, -1.105498, -1.105466, -1.105435, -1.105403, -1.105372, -1.105341, -1.105309, -1.105278, -1.105246,
+-1.105215, -1.105183, -1.105152, -1.105120, -1.105089, -1.105058, -1.105026, -1.104995, -1.104963, -1.104932,
+-1.104900, -1.104869, -1.104838, -1.104806, -1.104775, -1.104743, -1.104712, -1.104680, -1.104649, -1.104618,
+-1.104586, -1.104555, -1.104523, -1.104492, -1.104460, -1.104429, -1.104398, -1.104366, -1.104335, -1.104303,
+-1.104272, -1.104240, -1.104209, -1.104177, -1.104146, -1.104115, -1.104083, -1.104052, -1.104020, -1.103989,
+-1.103957, -1.103926, -1.103895, -1.103863, -1.103832, -1.103800, -1.103769, -1.103737, -1.103706, -1.103675,
+-1.103643, -1.103612, -1.103580, -1.103549, -1.103517, -1.103486, -1.103455, -1.103423, -1.103392, -1.103360,
+-1.103329, -1.103297, -1.103266, -1.103234, -1.103203, -1.103172, -1.103140, -1.103109, -1.103077, -1.103046,
+-1.103014, -1.102983, -1.102952, -1.102920, -1.102889, -1.102857, -1.102826, -1.102794, -1.102763, -1.102732,
+-1.102700, -1.102669, -1.102637, -1.102606, -1.102574, -1.102543, -1.102512, -1.102480, -1.102449, -1.102417,
+-1.102386, -1.102354, -1.102323, -1.102291, -1.102260, -1.102229, -1.102197, -1.102166, -1.102134, -1.102103,
+-1.102071, -1.102040, -1.102009, -1.101977, -1.101946, -1.101914, -1.101883, -1.101851, -1.101820, -1.101789,
+-1.101757, -1.101728, -1.101702, -1.101679, -1.101659, -1.101641, -1.101625, -1.101611, -1.101598, -1.101587,
+-1.101577, -1.101568, -1.101560, -1.101553, -1.101546, -1.101540, -1.101534, -1.101529, -1.101525, -1.101521,
+-1.101517, -1.101513, -1.101510, -1.101507, -1.101504, -1.101502, -1.101499, -1.101497, -1.101495, -1.101493,
+-1.101491, -1.101489, -1.101488, -1.101486, -1.101485, -1.101484, -1.101482, -1.101481, -1.101480, -1.101479,
+-1.101478, -1.101477, -1.101476, -1.101475, -1.101474, -1.101473, -1.101473, -1.101472, -1.101471, -1.101470,
+-1.101470, -1.101469, -1.101469, -1.101468, -1.101467, -1.101467, -1.101466, -1.101466, -1.101465, -1.101465,
+-1.101464, -1.101463, -1.101463, -1.101462, -1.101462, -1.101462, -1.101461, -1.101461, -1.101460, -1.101460,
+-1.101459, -1.101459, -1.101458, -1.101458, -1.101458, -1.101457, -1.101457, -1.101456, -1.101456, -1.101456,
+-1.101455, -1.101455, -1.101454, -1.101454, -1.101454, -1.101453, -1.101453, -1.101452, -1.101452, -1.101452,
+-1.101451, -1.101451, -1.101450, -1.101450, -1.101450, -1.101449, -1.101449, -1.101448, -1.101448, -1.101448,
+-1.101447, -1.101447, -1.101447, -1.101446, -1.101446, -1.101445, -1.101445, -1.101444, -1.101443, -1.101443,
+-1.101442, -1.101440, -1.101439, -1.101437, -1.101435, -1.101432, -1.101429, -1.101424, -1.101419, -1.101411,
+-1.101401, -1.101388, -1.101371, -1.101348, -1.101317, -1.101277, -1.101223, -1.101150, -1.101054, -1.100927,
+-1.100758, -1.100536, -1.100244, -1.099864, -1.099373, -1.098742, -1.097938, -1.096925, -1.095662, -1.094103,
+-1.092206, -1.089926, -1.087224, -1.084072, -1.080452, -1.076367, -1.071836, -1.066907, -1.061648, -1.056152,
+-1.050532, -1.044891, -1.039257, -1.033636, -1.028034, -1.022457, -1.016908, -1.011393, -1.005915, -1.000477,
+-0.995082, -0.989732, -0.984429, -0.979173, -0.973966, -0.968808, -0.963697, -0.958635, -0.953619, -0.948648,
+-0.943721, -0.938834, -0.933987, -0.929174, -0.924394, -0.919643, -0.914917, -0.910211, -0.905521, -0.900842,
+-0.896169, -0.891489, -0.886768, -0.881967, -0.877049, -0.871979, -0.866723, -0.861248, -0.855523, -0.849517,
+-0.843202, -0.836552, -0.829545, -0.822163, -0.814392, -0.806229, -0.797674, -0.788739, -0.779448, -0.769834,
+-0.759945, -0.749832, -0.739515, -0.729009, -0.718324, -0.707469, -0.696452, -0.685278, -0.673950, -0.662470,
+-0.650836, -0.639044, -0.627086, -0.614954, -0.602634, -0.590110, -0.577358, -0.564328, -0.550981, -0.537287,
+-0.523234, -0.508826, -0.494086, -0.479055, -0.463798, -0.448400, -0.432949, -0.417473, -0.401980, -0.386474,
+-0.370957, -0.355424, -0.339869, -0.324274, -0.308459, -0.292138, -0.275105, -0.257244, -0.238555, -0.219167,
+-0.199361, -0.179474, -0.159588, -0.139702, -0.119816, -0.099930, -0.080025, -0.060050, -0.040028, -0.020008,
+0.000000, 0.019973, 0.039857, 0.059673, 0.079468, 0.099251, 0.119046, 0.138913, 0.158889, 0.178975,
+0.199133, 0.219255, 0.239112, 0.258512, 0.277341, 0.295563, 0.313207, 0.330365, 0.347176, 0.363753,
+0.380144, 0.396377, 0.412464, 0.428401, 0.444168, 0.459733, 0.475054, 0.490106, 0.504861, 0.519289,
+0.533355, 0.547020, 0.560245, 0.572988, 0.585208, 0.596866, 0.607782, 0.617349, 0.625166, 0.631186,
+0.635601, 0.638719, 0.640861, 0.642309, 0.643281, 0.643938, 0.644389, 0.644706, 0.644939, 0.645117,
+0.645262, 0.645388, 0.645498, 0.645594, 0.645679, 0.645754, 0.645821, 0.645881, 0.645934, 0.645982,
+0.646025, 0.646065, 0.646102, 0.646135, 0.646167, 0.646196, 0.646224, 0.646251, 0.646277, 0.646303,
+0.646328, 0.646353, 0.646379, 0.646406, 0.646434, 0.646466, 0.646500, 0.646540, 0.646584, 0.646636,
+0.646696, 0.646767, 0.646851, 0.646952, 0.647073, 0.647219, 0.647396, 0.647609, 0.647866, 0.648176,
+0.648546, 0.648987, 0.649508, 0.650117, 0.650822, 0.651628, 0.652538, 0.653547, 0.654649, 0.655830,
+0.657071, 0.658351, 0.659666, 0.661017, 0.662404, 0.663828, 0.665287, 0.666783, 0.668316, 0.669886,
+0.671492, 0.673136, 0.674816, 0.676532, 0.678286, 0.680076, 0.681902, 0.683764, 0.685662, 0.687595,
+0.689563, 0.691565, 0.693602, 0.695672, 0.697774, 0.699909, 0.702075, 0.704272, 0.706499, 0.708755,
+0.711039, 0.713350, 0.715687, 0.718049, 0.720435, 0.722844, 0.725275, 0.727726, 0.730196, 0.732685,
+0.735189, 0.737709, 0.740243, 0.742788, 0.745345, 0.747911, 0.750485, 0.753065, 0.755650, 0.758238,
+0.760827, 0.763417, 0.766001, 0.768576, 0.771137, 0.773680, 0.776200, 0.778693, 0.781155, 0.783583,
+0.785972, 0.788319, 0.790621, 0.792874, 0.795077, 0.797227, 0.799321, 0.801357, 0.803334, 0.805250,
+0.807105, 0.808896, 0.810624, 0.812288, 0.813888, 0.815424, 0.816895, 0.818304, 0.819649, 0.820932,
+0.822155, 0.823317, 0.824420, 0.825466, 0.826457, 0.827393, 0.828276, 0.829108, 0.829892, 0.830628,
+0.831318, 0.831965, 0.832570, 0.833135, 0.833662, 0.834154, 0.834611, 0.835035, 0.835429, 0.835793,
+0.836131, 0.836443, 0.836730, 0.836995, 0.837239, 0.837463, 0.837669, 0.837857, 0.838030, 0.838187,
+0.838331, 0.838463, 0.838582, 0.838691, 0.838790, 0.838879, 0.838961, 0.839034, 0.839101, 0.839161,
+0.839215, 0.839264, 0.839307, 0.839347, 0.839382, 0.839414, 0.839443, 0.839468, 0.839491, 0.839511,
+0.839529, 0.839545, 0.839560, 0.839572, 0.839584, 0.839594, 0.839603, 0.839611, 0.839618, 0.839624,
+0.839629, 0.839634, 0.839638, 0.839642, 0.839645, 0.839648, 0.839651, 0.839653, 0.839655, 0.839657,
+0.839658, 0.839659, 0.839661, 0.839662, 0.839664, 0.839665, 0.839666, 0.839668, 0.839669, 0.839670,
+0.839672, 0.839673, 0.839675, 0.839676, 0.839677, 0.839679, 0.839680, 0.839682, 0.839683, 0.839684,
+0.839686, 0.839687, 0.839688, 0.839690, 0.839691, 0.839693, 0.839694, 0.839695, 0.839697, 0.839698,
+0.839700, 0.839701, 0.839702, 0.839704, 0.839705, 0.839706, 0.839708, 0.839709, 0.839711, 0.839712,
+0.839713, 0.839715, 0.839716, 0.839718, 0.839719, 0.839720, 0.839722, 0.839723, 0.839724, 0.839726,
+0.839727, 0.839729, 0.839730, 0.839731, 0.839733, 0.839734, 0.839736, 0.839737, 0.839738, 0.839740,
+0.839741, 0.839742, 0.839744, 0.839745, 0.839747, 0.839748, 0.839749, 0.839751, 0.839752, 0.839754,
+0.839755, 0.839756, 0.839758, 0.839759, 0.839760, 0.839762, 0.839763, 0.839765, 0.839766, 0.839767,
+0.839769, 0.839770, 0.839771, 0.839773, 0.839774, 0.839776, 0.839777, 0.839778, 0.839780, 0.839781,
+0.839783, 0.839784, 0.839785, 0.839787, 0.839788, 0.839789, 0.839791, 0.839792, 0.839794, 0.839795,
+0.839796, 0.839798, 0.839799, 0.839801, 0.839802, 0.839803, 0.839805, 0.839806, 0.839807, 0.839809,
+0.839810, 0.839812, 0.839813, 0.839814, 0.839816, 0.839817, 0.839819, 0.839820, 0.839821, 0.839823,
+0.839824, 0.839825, 0.839827, 0.839828, 0.839830, 0.839831, 0.839832, 0.839834, 0.839835, 0.839837,
+0.839838, 0.839839, 0.839841, 0.839842, 0.839843, 0.839845, 0.839846, 0.839848, 0.839849, 0.839850,
+0.839852, 0.839853, 0.839855, 0.839856, 0.839857, 0.839859, 0.839860, 0.839861, 0.839863, 0.839864,
+0.839866
     };
+    static double cleanCurve (double u)
+    {
+        const double p = (std::clamp (u, kCLo, -kCLo) - kCLo) / kCStep;
+        const int i = std::clamp ((int) p, 0, kCN - 2); const double t = p - i;
+        const double y0 = kCT[std::max (0, i - 1)], y1 = kCT[i], y2 = kCT[i + 1], y3 = kCT[std::min (kCN - 1, i + 2)];
+        return y1 + 0.5 * t * (y2 - y0 + t * (2 * y0 - 5 * y1 + 4 * y2 - y3 + t * (3 * (y1 - y2) + y3 - y0)));   // Catmull-Rom
+    }
     void setClean (double a)
     {
         if (a == cleanA) return;
         cleanA = a;
-        const double d = std::clamp (a, 0.2, 1.0) * 5 - 1, f = d - std::floor (d);   // 0..4 between the measured steps
-        const int i = std::min (3, (int) std::floor (d));
-        const auto& L = kClean[i]; const auto& R = kClean[i + 1];
-        const double t = i == 3 && d >= 4 ? 1.0 : f;
-        auto lin = [t] (double l, double r) { return l + (r - l) * t; };
-        auto lg = [t] (double l, double r) { return std::exp (std::log (l) + (std::log (r) - std::log (l)) * t); };
-        const double osr = 2 * sr;
-        cG = std::pow (10.0, lin (L.gDb, R.gDb) / 20); cC = lin (L.c, R.c); cP = lin (L.p, R.p); cB = lin (L.b, R.b);
-        cK = std::pow (10.0, lin (L.kDb, R.kDb) / 20);
-        cKc = 1 - std::sqrt (1 - lg (L.kc, R.kc));                 // fitted per 48 kHz sample; the shaper runs at 2x
-        cKr = 1 - std::exp (-1 / (lg (L.tauMs, R.tauMs) * 1e-3 * osr));
-        cWet = std::min (1.0, a / 0.2);                              // below the first measured step, blend in from dry
+        const double d = 10 * std::clamp (a, 0.0, 1.0), osr = os * sr;
+        cG = std::pow (10.0, (4 * d + kCOff) / 20); cK = std::pow (10.0, -(2 * d + kCOff) / 20);
+        cKc = 1 - std::exp (-1 / (0.001 * osr)); cKr = 1 - std::exp (-1 / (0.1 * osr));   // bias detector: 1 ms attack, 100 ms release
+        cWet = std::min (1.0, a / 0.2);                                                  // blend in from dry over the first two steps
     }
-    inline double cleanShape (double x, double& v) const
+    inline double cleanShape (double x, double& env) const
     {
-        const double u = cG * x + cB + v;
-        const double s = u / std::pow (1 + std::pow (std::abs (u), cP), 1 / cP);
-        if (u > cC) v -= (u - cC) * cKc;
-        v -= v * cKr;
-        return x + cWet * (cK * s - x);
+        const double u = cG * x, r = std::abs (u);
+        env += (r - env) * (r > env ? cKc : cKr);
+        const double b = -kCBeta * std::max (0.0, env - kCTh);
+        return x + cWet * (cK * (cleanCurve (u + b) - cleanCurve (b)) - x);
     }
     double cleanA = -1, cG = 1, cC = 1, cP = 3, cB = 0, cK = 1, cKc = 0, cKr = 0, cWet = 0, dcR = 0.9993;
     std::array<double, kMaxCh> cv {}, dcX {}, dcY {};
@@ -468,7 +541,7 @@ private:
     }
     std::array<double, kMaxCh> caEnv {}, caGain {}, caPre {}, caInv {}, caMs {};
     double caC2 = 0, caC3 = 0, caMsA = 0.001;
-    std::array<std::array<double, 32>, kMaxCh> caPreH {};   // 32 = kHist (declared below)
+    std::array<std::array<double, 64>, kMaxCh> caPreH {};   // 64 = kHist (declared below)
     double caA = -1, caG = 1, caB = 0, caK = 1, caS0 = 0, caWet = 0, caP = 2, caT = -30, caRange = 10, caR1 = 0.5, caMake = 1;
     double caAtt = 0.04, caDetRel = 0.001, caAtk = 0.002, caRel = 0.0002, caSb0 = 1, caSb1 = 0, caSa1 = 0; int caSet = 0;
 
@@ -503,12 +576,29 @@ private:
         return u + m * (nl - u);
     }
 
-    static constexpr int kHist = 32;
+    static constexpr int kHist = 64;
     double sr = 48000, aLev = 0.001, aMix = 0.01, pin = 1e-9, pout = 1e-9, comp = 1, active = 0, lastA = 0, move = 0, moveDecay = 0.9999, trimG = 1, mixG = 1;
     std::array<double, kMaxCh> dryOut {};
-    std::array<double, kTaps> h {};
+    std::array<double, kZ> h {};
+    int os = 4, nTaps = 2 * kHalf * 4 + 1;
+    void buildFilter()
+    {
+        // windowed-sinc low-pass at the oversampled rate, cutoff just under the base-rate Nyquist, Blackman window
+        constexpr double kCut = 0.91;
+        nTaps = 2 * kHalf * os + 1;
+        const int M = nTaps - 1; const double pi = 3.14159265358979323846;
+        double sum = 0;
+        for (int i = 0; i < nTaps; ++i)
+        {
+            const double n = i - M / 2.0, s = n == 0 ? kCut / os : std::sin (pi * n * kCut / os) / (pi * n);   // cutoff 0.91 x base Nyquist: stopband starts at Nyquist, so nothing above it folds back
+            const double w = 0.42 - 0.5 * std::cos (2 * pi * i / M) + 0.08 * std::cos (4 * pi * i / M);
+            h[(size_t) i] = s * w; sum += h[(size_t) i];
+        }
+        for (int i = 0; i < nTaps; ++i) h[(size_t) i] /= sum;
+        caMsA = 1 - std::exp (-1.0 / (0.02 * os * sr));
+    }
     std::array<std::array<double, kHist>, kMaxCh> xh {};
-    std::array<std::array<double, kTaps>, kMaxCh> zh {};
+    std::array<std::array<double, kZ>, kMaxCh> zh {};
     std::array<int, kMaxCh> zpos {};
     int pos = 0;
     int curMode = -1, prevMode = 0; double fade = 1.0, fadeStep = 1.0 / 480;

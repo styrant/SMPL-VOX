@@ -45,6 +45,7 @@ int main (int argc, char** argv)
     if (const char* v = std::getenv ("SATLO")) p.satLoHz = (float) std::atof (v);
     if (const char* v = std::getenv ("SATHI")) p.satHiHz = (float) std::atof (v);
     if (const char* v = std::getenv ("SATMODE")) p.satMode = std::atoi (v);
+    if (const char* v = std::getenv ("OS")) p.satOS = std::atoi (v);
     if (const char* v = std::getenv ("EQCUT")) p.eqCutHz = (float) std::atof (v);
     if (const char* v = std::getenv ("DELTA")) p.delta = std::atoi (v);
     const bool sweep = argc > 9 && std::atoi (argv[9]) != 0;   // sweep low cut 20->300->20 Hz

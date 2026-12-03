@@ -672,6 +672,7 @@ public:
             eqMidF[i] = std::make_unique<HSlider> (e, P (ids::eqMidHz), "Mid freq");
             eqHiF[i] = std::make_unique<HSlider> (e, P (ids::eqHiHz), "High freq");
             satRange[i] = std::make_unique<RangeSlider> (e, P (ids::satLo), P (ids::satHi), "Range");
+            satOs[i] = std::make_unique<SegButtons> (e, P (ids::satQ), StringArray { "2x", "4x", "8x" });
             for (Component* c : inst (i)) addChildComponent (c);
         }
         addChildComponent (tabs);
@@ -740,6 +741,7 @@ public:
             eqLoF[i]->setBounds (cell (3, 0)); eqMidF[i]->setBounds (cell (3, 1)); eqHiF[i]->setBounds (cell (3, 2));
             autoG[i]->setBounds (cell (4, 0).withTrimmedTop (19).withHeight (20));
             satRange[i]->setBounds (cell (4, 2));
+            satOs[i]->setBounds (cell (4, 2).getRight() - 108, cell (4, 2).getY() - 27, 108, 18);
         }
         tabs.setBounds (getWidth() - 14 - 52, 9, 52, 18);
     }
@@ -752,7 +754,7 @@ private:
         const int w = (r.getWidth() - 4 * kGap) / 5;
         return Rectangle<int> (r.getX() + col * (w + kGap), r.getY() + kHead + row * kRowH, w, 38);
     }
-    std::vector<Component*> inst (int i) { return { autoG[i].get(), eqLoF[i].get(), eqMidF[i].get(), eqHiF[i].get(), satRange[i].get() }; }
+    std::vector<Component*> inst (int i) { return { autoG[i].get(), eqLoF[i].get(), eqMidF[i].get(), eqHiF[i].get(), satRange[i].get(), satOs[i].get() }; }
 
     struct InstTabs final : Component, Themed
     {
@@ -779,6 +781,7 @@ private:
     std::unique_ptr<SegButtons> autoG[2];   // COMP auto gain, on by default; here so it can be bypassed
     std::unique_ptr<HSlider> eqLoF[2], eqMidF[2], eqHiF[2];
     std::unique_ptr<RangeSlider> satRange[2];
+    std::unique_ptr<SegButtons> satOs[2];
     InstTabs tabs;
     int sel = 0; bool hasSecond = false;
 };

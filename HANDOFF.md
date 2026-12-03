@@ -8,7 +8,7 @@ Read CLAUDE.md first. v1.0.0 is the first full GitHub release (tag v1.0.0); late
 - Never name the commercial reference plug-ins in the product or repo; call them "reference captures".
 - Isolate modules when comparing (other SMPL VOX modules off, Level = 0).
 
-## Current state (SMPL VOX 1.0.2, smpl-capture 0.11.1)
+## Current state (SMPL VOX 1.0.3, smpl-capture 0.11.1)
 - **Modular chain** (`SmplLvlDSP.h` `Order`, `PluginProcessor.cpp` `addModule`/`removeModule`/`setOrder`): ids LOW CUT 0, GATE 1, LEVEL 2, SHAPE 3,
   COMP 4, DE-ESS 5, EQ 6, SAT 7, second instances COMP 2..SAT 2 = 8..11 (param ids end in "2"), TUNE 12. Default chain LOW CUT, LEVEL, SHAPE, DE-ESS, COMP, EQ.
   Order is saved as the "order" comma string ("orderV" 2). Removing a first instance promotes the second. Chain edits are not host parameters
@@ -35,6 +35,7 @@ Read CLAUDE.md first. v1.0.0 is the first full GitHub release (tag v1.0.0); late
 - Screen ideas on slices first, then one full run. Beware knife-edge thresholds; keep full-precision parameters.
 
 ## Pending / next
+0. **SAT CLEAN** (1.0.3): one static curve (801-point table) + peak-following bias, fitted with `H:\Plugin Testsitcleanit4.py` to the `Saturation Smooth` capture; drive = +4 dB in / -2 dB out per knob step. SAT oversampling 2x/4x/8x (settings panel, default 4x), filter cutoff 0.91 x Nyquist, SAT latency 32 at every factor. TUBE refit from the `Saturn 2_saturation_20261130_2114` capture is next.
 0. **SAT CLASS A / MODEL B** (v3, 1.0.2): fitted with `H:\Plugin Testsitclassa3` (sim.cpp + fit*.py) on the capture `H:\Plugin Tests\Class A, Class B`.
    Push-down 0.8-2.5 dB, harmonics ~6-8 dB RMS (notches from two opposite-polarity H2 sources; a phase-aware refit did not help: structural limit).
    Next step if needed: two nonlinear stages (before and after the level stage), fitted to the ramps with phase.

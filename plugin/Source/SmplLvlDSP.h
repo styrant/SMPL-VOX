@@ -145,6 +145,7 @@ struct Params
     float satLoHz = 60, satHiHz = 20000;   // SAT only drives this band; below/above pass through clean
     float satTrimDb = 0;          // drive into the SAT curve (level-neutral)
     float satMix = 1;             // 0..1 wet/dry
+    int   satOS = 4;              // oversampling 2, 4 or 8
     int   satMode = 0;            // 0 clean (fitted), 1 even, 2 odd, 3 crush, 4 tube (fitted, odd-only), 5 class A (fitted: level stage + bias + tone), 6 model B (same, A-Class Rec)
     float shape = 0;            // 0..1
     int   tone = 1;             // 0 brown, 1 pink, 2 white, 3 vocal
@@ -684,6 +685,7 @@ private:
             side[c] = split ? low + high : 0.0;
             if (split) x[c] = rest - high;
         }
+        S->sat.setOversampling (p.satOS);
         S->sat.process (x, numCh, p.satAmount, p.satMode, p.satTrimDb, p.satMix);
         for (int c = 0; c < numCh; ++c)
         {
