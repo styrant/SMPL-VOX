@@ -8,7 +8,7 @@ Read CLAUDE.md first. v1.0.0 is the first full GitHub release (tag v1.0.0); late
 - Never name the commercial reference plug-ins in the product or repo; call them "reference captures".
 - Isolate modules when comparing (other SMPL VOX modules off, Level = 0).
 
-## Current state (SMPL VOX 1.0.3, smpl-capture 0.12.1)
+## Current state (SMPL VOX 1.0.4, smpl-capture 0.12.2)
 - **Modular chain** (`SmplLvlDSP.h` `Order`, `PluginProcessor.cpp` `addModule`/`removeModule`/`setOrder`): ids LOW CUT 0, GATE 1, LEVEL 2, SHAPE 3,
   COMP 4, DE-ESS 5, EQ 6, SAT 7, second instances COMP 2..SAT 2 = 8..11 (param ids end in "2"), TUNE 12. Default chain LOW CUT, LEVEL, SHAPE, DE-ESS, COMP, EQ.
   Order is saved as the "order" comma string ("orderV" 2). Removing a first instance promotes the second. Chain edits are not host parameters
@@ -36,9 +36,10 @@ Read CLAUDE.md first. v1.0.0 is the first full GitHub release (tag v1.0.0); late
 
 ## Pending / next
 0. **SAT CLEAN** (1.0.3): one static curve (801-point table) + peak-following bias, fitted with `H:\Plugin Tests\fitclean\fit4.py` to the `Saturation Smooth` capture; drive = +4 dB in / -2 dB out per knob step. SAT oversampling 2x/4x/8x (settings panel, default 4x), filter cutoff 0.91 x Nyquist, SAT latency 32 at every factor. TUBE refit from the `Saturn 2_saturation_20261130_2114` capture is next.
-0. **SAT CLASS A / MODEL B** (v3, 1.0.2): fitted with `H:\Plugin Tests\fitclassa\v3` (sim.cpp + fit*.py) on the capture `H:\Plugin Tests\Class A, Class B`.
-   Push-down 0.8-2.5 dB, harmonics ~6-8 dB RMS (notches from two opposite-polarity H2 sources; a phase-aware refit did not help: structural limit).
-   Next step if needed: two nonlinear stages (before and after the level stage), fitted to the ramps with phase.
+0. **SAT CLASS A / MODEL B** (v4, 1.0.4): table curve per mode (22 log-slope knots), fitted with `H:\Plugin Tests\fitclassa\v4` (sim7.cpp + fit8.py, tables from emit8.py)
+   on the capture `H:\Plugin Tests\Class A, Class B v2`. Plugin-level check of all versions: `H:\Plugin Tests\fitclassa\peval\peval.py`.
+   vs 1.0.3: H2-H5 error 12.4 -> 9.2 dB (CLASS A), 11.3 -> 10.0 dB (MODEL B); H6-H10 17.6 -> 12.5, 15.6 -> 7.8 dB; level behaviour unchanged.
+   Left: harmonic phase ~90-100 deg off in every version (never fitted); CLASS A reference has a 2.3 % transfer loop (memory), ours 0.6 %.
 1. **Median 1176**: user captured all their 1176s (ratio 4, atk 4, rel 7, Input stepped, saturation tests on). Pack them, fit each to the COMP model,
    line up by program gain, take medians (drop outliers) → new COMP character. Then LA-2A the same way (Peak Reduction stepped, long tails).
 2. Smooth high shelf (sibilance region ~6.5–7 kHz boosted half as much).

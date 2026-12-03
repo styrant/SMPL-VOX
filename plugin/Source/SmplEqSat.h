@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <vector>
 
 namespace smpl
 {
@@ -189,6 +190,7 @@ public:
     {
         sr = sampleRate;
         buildFilter();
+        if (caTab[0].empty()) buildCaTables();
         aLev = 1 - std::exp (-1.0 / (0.3 * sr));
         moveDecay = std::exp (-1.0 / (0.25 * sr));
         aMix = 1 - std::exp (-1.0 / (0.003 * sr));
@@ -455,10 +457,11 @@ private:
         tWet = std::min (1.0, a / 0.2);   // the reference already colours at 0%, so fade it in over the first 20% of the knob
     }
     inline double tubeShape (double x) const { const double u = tG * x; return x + tWet * (tK * u / std::pow (1 + std::pow (std::abs (u), tP), 1 / tP) - x); }
-    // CLASS A / MODEL B (v3): fitted in the time domain to a reference class-A vocal strip ("Mod" -> CLASS A, "Rec" -> MODEL B)
-    // at 11 drive steps (tones at 6 frequencies x 7 levels: fundamental level and 2nd / 3rd harmonics; two-tone IMD). Structure:
+    // CLASS A / MODEL B (v4, 1.0.4): fitted in the time domain to a reference class-A vocal strip ("Mod" -> CLASS A, "Rec" -> MODEL B)
+    // at 11 drive steps (tones at 6 frequencies x 7 levels: fundamental level and 2nd-5th harmonics; two-tone IMD). Structure:
     //   1st-order treble lift -> peak detector (fast attack, per-drive release) -> range-limited gain (threshold, ratio, max range),
-    //   smoothed with the measured attack / release -> soft clip y = (s(G g u + b) - s(b)) / (G s'(b)), unity small-signal gain
+    //   smoothed with the measured attack / release -> curve y = (s(G g u + b) - s(b)) / (G s'(b)), unity small-signal gain,
+    //   s = a fitted table curve per mode (kCaKnots; p in kCa is unused)
     //   -> exact inverse of the lift -> the unit's tone EQ -> fixed make-up (unity at 1 kHz, -12 dBFS). No slow level match.
     // The level stage's fast detector ripples the gain inside each cycle, which is where most of MODEL B's harmonics come from.
     // Plus level-independent 2nd / 3rd harmonics (Chebyshev terms normalised by the signal's amplitude): the reference keeps a
@@ -466,32 +469,32 @@ private:
     struct CaRow { double gDb, b, tDb, rangeDb, detRelMs, atkMs, relMs, makeDb, c2, c3; };
     struct CaSet { double p, shelfHz, shelfDb, ratio, detAtkMs; CaRow rows[11]; };
     static constexpr CaSet kCa[2] {
-      // Mod: p 2.7726, pre shelf 11196.7 Hz +15.180 dB, ratio 16.3282, detector attack 0.1812 ms
-      { 2.77263, 11196.70, 15.1795, 16.32822, 0.18123, {
-        {   1.4886,  0.00252,  -28.270,   9.332,    0.500,   26.0,  115.0,   7.188, -0.007271, -0.003280 },
-        {   1.4886,  0.00252,  -28.270,   9.332,    0.500,   27.0,  120.0,   7.175, -0.007271, -0.003280 },
-        {   3.7682,  0.00470,  -28.633,   9.932,    0.500,   28.0,  119.0,   7.518, -0.007362, -0.003522 },
-        {   6.0478,  0.00688,  -28.996,  10.531,    0.500,   44.0,  116.0,   7.836, -0.007452, -0.003764 },
-        {   8.3249,  0.01162,  -28.632,  11.167,    0.500,   43.0,  115.0,   8.022, -0.007406, -0.003683 },
-        {   9.8239,  0.02140,  -26.154,  11.743,    0.500,   33.0,  117.0,   7.540, -0.006396, -0.002341 },
-        {  11.1106,  0.03354,  -23.260,  15.630,    0.500,   30.0,  122.0,   7.111, -0.003341, -0.003245 },
-        {  12.0271,  0.03566,  -20.891,  23.656,    0.500,   32.0,  128.0,   6.340, -0.002985, -0.003969 },
-        {  13.4315,  0.03010,  -21.341,  32.417,    0.501,   29.0,  141.0,   6.988, -0.005454, -0.005025 },
-        {  15.4038,  0.03627,  -22.004,  36.208,    0.500,   14.0,  158.0,   7.813, -0.004765, -0.003879 },
-        {  17.3762,  0.04244,  -22.666,  40.000,    0.500,    1.0,  174.0,   8.745, -0.004075, -0.002734 } } },
-      // Rec: p 1.6974, pre shelf 15278.7 Hz +16.639 dB, ratio 2.5485, detector attack 0.7186 ms
-      { 1.69739, 15278.73, 16.6387, 2.54848, 0.71857, {
-        { -11.4594,  0.03431,  -19.782,  13.086,  106.232,   26.0,   48.0,   2.755, -0.000166, -0.001984 },
-        {  -8.5786,  0.02833,  -20.470,  15.843,   95.852,   21.0,   55.0,   3.346, -0.000284, -0.001408 },
-        {  -8.0733,  0.02606,  -22.770,  18.661,   85.915,   17.0,   62.0,   4.238, -0.000517, -0.002086 },
-        { -12.0000,  0.00984,  -27.270,  21.572,   75.235,   14.0,   72.0,   5.478, -0.002170, -0.001567 },
-        { -12.0000, -0.01002,  -29.794,  19.672,   61.239,   12.0,   86.0,   6.543, -0.003539, -0.001855 },
-        { -12.0000, -0.00734,  -31.016,  15.429,   32.871,    7.0,   97.0,   7.728, -0.003278, -0.001659 },
-        { -10.2409, -0.00459,  -31.440,  13.543,    9.555,    3.0,  107.0,   7.638, -0.003730, -0.002056 },
-        {  -4.0094, -0.00134,  -31.646,  11.905,    2.421,    1.0,  116.0,   7.121, -0.004016, -0.002399 },
-        {   0.7832, -0.02231,  -32.247,  10.262,    1.041,    1.0,  128.0,   6.663, -0.000001, -0.001574 },
-        {   2.0692, -0.00427,  -32.826,   7.783,    0.729,    1.0,  139.0,   5.894, -0.001924, -0.001239 },
-        {   3.3551,  0.01376,  -33.405,   5.305,    0.510,    1.0,  147.0,   4.786, -0.003847, -0.000904 } } }
+      // Mod: table curve, pre shelf 14572.4 Hz +18.000 dB, ratio 7.8643, detector attack 0.0561 ms
+      { 5.97400, 14572.38, 18.0000, 7.86427, 0.05613, {
+        {  -0.0797, -0.02251,  -27.542,   9.505,    0.500,   26.0,  115.0,   7.137, -0.012318, -0.004132 },
+        {  -0.0797, -0.02251,  -27.542,   9.505,    0.500,   27.0,  120.0,   7.123, -0.012318, -0.004132 },
+        {   2.4533, -0.01516,  -27.848,  10.515,    0.500,   28.0,  119.0,   7.574, -0.011281, -0.004535 },
+        {   4.9863, -0.00782,  -28.154,  11.526,    0.500,   44.0,  116.0,   7.949, -0.010243, -0.004938 },
+        {   7.7139,  0.00407,  -27.661,  12.544,    0.500,   43.0,  115.0,   8.090, -0.009140, -0.006262 },
+        {   9.7005,  0.00535,  -29.549,  12.082,    0.500,   33.0,  117.0,   8.499, -0.009475, -0.004373 },
+        {  11.3573,  0.00596,  -23.697,  19.106,    0.664,   30.0,  122.0,   7.748, -0.008213, -0.003546 },
+        {  12.1722,  0.00634,  -22.540,  23.382,    0.917,   32.0,  128.0,   7.592, -0.008713, -0.004252 },
+        {  13.2643,  0.00467,  -22.644,  30.064,    1.511,   29.0,  141.0,   8.127, -0.008697, -0.005337 },
+        {  15.7959,  0.01238,  -24.430,  33.872,    1.909,   14.0,  158.0,   9.659, -0.007640, -0.005024 },
+        {  18.3274,  0.02009,  -26.217,  37.681,    2.410,    1.0,  174.0,  11.194, -0.006583, -0.004710 } } },
+      // Rec: table curve, pre shelf 16983.1 Hz +15.042 dB, ratio 2.3506, detector attack 0.5142 ms
+      { 5.97400, 16983.11, 15.0422, 2.35056, 0.51416, {
+        { -11.7086,  0.04372,  -19.297,  14.639,  103.892,   26.0,   48.0,   2.647, -0.000194, -0.001620 },
+        { -11.6388,  0.05653,  -21.473,  20.417,   95.334,   21.0,   55.0,   3.446, -0.000291, -0.001768 },
+        { -11.9445,  0.05904,  -24.638,  24.511,   85.353,   17.0,   62.0,   4.453, -0.000450, -0.002054 },
+        { -11.9980,  0.04065,  -27.569,  24.716,   73.952,   14.0,   72.0,   5.469, -0.001510, -0.001255 },
+        { -11.9998,  0.01042,  -30.540,  21.523,   60.080,   12.0,   86.0,   6.550, -0.002719, -0.001472 },
+        { -11.9758,  0.00032,  -31.648,  15.961,   31.995,    7.0,   97.0,   7.680, -0.003811, -0.001313 },
+        {  -9.6580,  0.00747,  -32.437,  14.301,   10.058,    3.0,  107.0,   7.771, -0.003382, -0.001869 },
+        {  -3.9208,  0.00494,  -33.028,  13.318,    2.864,    1.0,  116.0,   7.603, -0.004265, -0.001521 },
+        {   0.8979, -0.02374,  -33.427,  10.987,    1.378,    1.0,  128.0,   6.990, -0.000040, -0.001610 },
+        {   2.5661, -0.00515,  -32.439,   8.746,    0.997,    1.0,  139.0,   6.179, -0.002261, -0.001145 },
+        {   4.2343,  0.01344,  -31.452,   6.505,    0.721,    1.0,  147.0,   5.273, -0.004482, -0.000680 } } }
     };
     void setClassA (double a, int set)
     {
@@ -517,7 +520,30 @@ private:
         const double b0 = inverse ? 1 / caSb0 : caSb0, b1 = inverse ? caSa1 / caSb0 : caSb1, a1 = inverse ? caSb1 / caSb0 : caSa1;
         const double y = b0 * x + z; z = b1 * x - a1 * y; return y;
     }
-    inline double sClip (double u) const { return u / std::pow (1 + std::pow (std::abs (u), caP), 1 / caP); }
+    // curve: log-slope knots at +-kCaKn (positive side, then negative), linear between, flat beyond; integrated once into a table
+    static constexpr double kCaKn[11] { 0.05, 0.1, 0.2, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0, 3.0, 5.0 };
+    static constexpr double kCaKnots[2][22] {
+        { -0.043865, 0.022834, -0.013354, -0.065694, -0.497599, -0.511910, -0.797672, -2.887080, -1.664901, -2.358502, -2.989710, -0.014648, -0.018171, -0.042378, -0.052255, -0.368415, -0.316000, -1.237862, -1.238912, -3.114233, -5.044350, -6.831923 },
+        { -0.007690, -0.043229, -0.103368, -0.308541, -0.406521, -0.568634, -0.923065, -2.335746, -3.594311, -4.832105, -6.250123, -0.023108, -0.032705, -0.133052, -0.230401, -0.428306, -0.613190, -0.975457, -1.289895, -1.901296, -2.741480, -3.851259 } };
+    static constexpr double kCaU0 = -16, kCaDu = 0.004; static constexpr int kCaNu = 8001;
+    std::vector<double> caTab[2];
+    void buildCaTables()
+    {
+        for (int m = 0; m < 2; ++m)
+        {
+            const double* kp = kCaKnots[m]; const double* kq = kCaKnots[m] + 11;
+            auto ls = [&] (double u) { const double a = std::abs (u); const double* k = u >= 0 ? kp : kq; if (a <= kCaKn[0]) return k[0] * a / kCaKn[0];
+                for (int j = 1; j < 11; ++j) if (a <= kCaKn[j]) return k[j - 1] + (k[j] - k[j - 1]) * (a - kCaKn[j - 1]) / (kCaKn[j] - kCaKn[j - 1]); return k[10]; };
+            auto& t = caTab[m]; t.assign (kCaNu, 0.0); const int c = (kCaNu - 1) / 2;
+            for (int i = c + 1; i < kCaNu; ++i) { const double u = kCaU0 + i * kCaDu; t[(size_t) i] = t[(size_t) i - 1] + kCaDu * 0.5 * (std::exp (ls (u)) + std::exp (ls (u - kCaDu))); }
+            for (int i = c - 1; i >= 0; --i) { const double u = kCaU0 + i * kCaDu; t[(size_t) i] = t[(size_t) i + 1] - kCaDu * 0.5 * (std::exp (ls (u)) + std::exp (ls (u + kCaDu))); }
+        }
+    }
+    inline double sClip (double u) const
+    {
+        const auto& t = caTab[caSet]; const double p = (std::clamp (u, kCaU0, -kCaU0) - kCaU0) / kCaDu; const int i = std::min (kCaNu - 2, (int) p);
+        return t[(size_t) i] + (t[(size_t) i + 1] - t[(size_t) i]) * (p - i);
+    }
     inline void classALevel (double x, int c)   // peak detector -> range-limited static gain -> attack / release smoothing
     {
         auto& e = caEnv[(size_t) c]; const double r = std::abs (x);
