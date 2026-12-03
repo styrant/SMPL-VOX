@@ -37,7 +37,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.12.2";
+static constexpr const char* kToolVersion = "0.13.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -1181,6 +1181,17 @@ static bool loadStimFrom (const File& dir, Stim& st, String& err)
     st.x = loadMono (dir.getChildFile ("input.flac"));
     if (st.x.empty()) { err = "no input.flac in " + dir.getFullPathName(); return false; }
     // undo the clip-safe FLAC scaling if it was applied (inputs are normally <= 0 dBFS, so this is rare)
+    {
+        StringArray tl; tl.addLines (dir.getChildFile ("takes.jsonl").loadFileAsString());
+        for (auto& l : tl)
+        {
+            const auto t = JSON::parse (l);
+            if (! t.isObject() || t["input"].toString() != "input.flac") continue;
+            const float xu = (float) std::pow (10.0, -(double) t["input_gain_db"] / 20);   // void -> 0 dB
+            if (xu != 1.0f) for (auto& v : st.x) v *= xu;
+            break;
+        }
+    }
     StringArray lines; lines.addLines (dir.getChildFile ("segments.jsonl").loadFileAsString());
     String firstTake;
     for (auto& l : lines)
@@ -1634,6 +1645,7 @@ static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::v
             const double p1 = ph (sg.freq);
             auto rel = [&] (int k) { double d = ph (k * sg.freq) - k * p1; while (d > kPi) d -= 2 * kPi; while (d < -kPi) d += 2 * kPi; return num (d * 180 / kPi, 1); };
             Array<var> pp; pp.add (rel (2)); pp.add (rel (3)); o->setProperty ("h2_h3_phase_deg", pp);
+            Array<var> hp; for (int k = 2; k <= 5; ++k) hp.add (k * sg.freq < sr / 2 ? rel (k) : var()); o->setProperty ("harmonic_phase_deg", hp);   // H2..H5
         }
         // waveshape snapshot: hundreds of cycles averaged into one (64 points, same phase reference for in and out)
         if (sg.freq > 0 && sg.freq < sr / 4)
@@ -2597,6 +2609,51 @@ static File writeAnalysisPack (const File& dir, bool withAudio, String& err)
     }
     tmp.deleteRecursively();
     return ok ? out : File();
+}
+
+// re-measure a capture with this version's analysis, from its stored audio: smpl-capture --reanalyse <folder>
+// Takes that played input.flac are re-measured; a segment whose analysis window is not fully in the stored (compact) audio
+// keeps its old measurements. The old segments.jsonl is kept as segments.jsonl.orig (first run only).
+static int reanalyseCapture (const File& dir)
+{
+    StringArray tl; tl.addLines (dir.getChildFile ("takes.jsonl").loadFileAsString());
+    double sr = 48000;
+    for (auto& l : tl) { const auto t = JSON::parse (l); if (t.isObject()) { if (! t["sample_rate"].isVoid()) sr = (double) t["sample_rate"]; break; } }
+    Stim st (sr, 1); String err;
+    if (! loadStimFrom (dir, st, err)) { say (err); return 1; }
+    std::map<String, const Seg*> byId; for (auto& g : st.segs) byId[g.id] = &g;
+    StringArray sl; sl.addLines (dir.getChildFile ("segments.jsonl").loadFileAsString());
+    std::vector<var> rows; for (auto& l : sl) { const auto v = JSON::parse (l); if (v.isObject()) rows.push_back (v); }
+    int nTakes = 0, nNew = 0, nKept = 0;
+    for (auto& l : tl)
+    {
+        const auto t = JSON::parse (l);
+        if (! t.isObject() || t["input"].toString() != "input.flac") continue;
+        const auto out = readTakeOutput (dir, t);
+        if (out.empty()) continue;
+        const auto genv = readNpyF (dir.getChildFile (t["gain_env"].toString()));
+        std::vector<std::pair<int64, int64>> reg;
+        if (t["audio"].toString() == "compact") { if (auto* rg = t["audio_regions"].getArray()) for (auto& q : *rg) reg.push_back ({ (int64) q[0], (int64) q[0] + (int64) q[1] }); }
+        else reg.push_back ({ 0, (int64) out[0].size() });
+        auto stored = [&] (int64 a, int64 b) { for (auto& r : reg) if (r.first <= a && b <= r.second) return true; return false; };
+        const auto name = t["take"].toString();
+        for (auto& row : rows)
+        {
+            if (row["take"].toString() != name) continue;
+            const auto it = byId.find (row["segment"].toString());
+            if (it == byId.end() || ! stored (it->second->aStart, it->second->aStart + it->second->aLen)) { ++nKept; continue; }
+            row.getDynamicObject()->setProperty ("m", measureSeg (*it->second, st.x, out[0], genv, sr)); ++nNew;
+        }
+        ++nTakes;
+    }
+    const File sf = dir.getChildFile ("segments.jsonl"), so = dir.getChildFile ("segments.jsonl.orig");
+    if (! so.existsAsFile()) sf.copyFileTo (so);
+    String txt; for (auto& r : rows) txt << json1 (r) << "\n";
+    sf.replaceWithText (txt);
+    const File mf = dir.getChildFile ("manifest.json"); auto man = JSON::parse (mf);
+    if (auto* mo = man.getDynamicObject()) { mo->setProperty ("reanalysed_with", String ("smpl-capture ") + kToolVersion); mf.replaceWithText (JSON::toString (man)); }
+    say ("Reanalysed " + String (nTakes) + " take(s): " + String (nNew) + " segment(s) re-measured, " + String (nKept) + " kept (not in the stored audio).");
+    return 0;
 }
 
 // rebuild listenable FLACs from compact audio (silence outside the kept regions): smpl-capture --expand <folder>

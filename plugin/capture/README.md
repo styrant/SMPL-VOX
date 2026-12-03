@@ -77,6 +77,7 @@ smpl-capture --pack <capture folder> [--full]          make an analysis pack zip
 smpl-capture --batch job1.json job2.json ...           run several saved setups in a row
 smpl-capture --consensus <out> <capture>... [--candidate <capture>]   consensus target from Target captures
 smpl-capture --expand <capture folder>                 rebuild compact takes as ordinary audio
+smpl-capture --reanalyse <capture folder>              re-measure every segment with this version's analysis (from the stored audio)
 ```
 
 The steps in more detail:
@@ -161,7 +162,7 @@ Measurements per segment, depending on its kind:
 - **Level steps:** gain before, during and after the step; attack and release times (to 90%, and 10–90%); overshoot; and a flag for a release that hadn't finished.
 - **Sweeps and noise:** response in ⅓-octave bands.
 - **Two-tone signals and the IMD grid:** IMD %, or CCIF d2 and d3.
-- **Tones:** also the phase of H2 and H3 relative to the fundamental (`h2_h3_phase_deg`).
+- **Tones:** also the phase of H2 and H3 relative to the fundamental (`h2_h3_phase_deg`), and H2 to H5 (`harmonic_phase_deg`, 0.13.0).
 - **Level ramps:** every 50 ms: input level, gain, H2 / H3 level and phase (`level_track_db`, `gain_track_db`, `h2_track_db`, `h3_track_db`, `h2_phase_deg`, `h3_phase_deg`).
 - **Harmonic steps:** fundamental gain, H2 and H3 every 20 ms (`gain_track_db`, `h2_track_db`, `h3_track_db`), with the step times (`up_ms`, `down_ms`).
 - **Compact audio** keeps the tones, two-tone signals, sweeps and harmonic steps in full, so harmonics can be followed over time.

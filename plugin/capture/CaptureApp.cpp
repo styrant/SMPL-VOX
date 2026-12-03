@@ -1644,6 +1644,7 @@ public:
             }
             setApplicationReturnValue (rc); quit(); return;
         }
+        if (const int ri = args.indexOf ("--reanalyse"); ri >= 0 && ri + 1 < args.size()) { setApplicationReturnValue (cap::reanalyseCapture (File (cap::unquote (args[ri + 1])))); quit(); return; }
         if (const int ei = args.indexOf ("--expand"); ei >= 0 && ei + 1 < args.size()) { setApplicationReturnValue (cap::expandCapture (File (cap::unquote (args[ei + 1])))); quit(); return; }
         if (const int pi = args.indexOf ("--pack"); pi >= 0 && pi + 1 < args.size())   // --pack <capture folder> [--full]
         {
