@@ -37,7 +37,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.12.0";
+static constexpr const char* kToolVersion = "0.12.1";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -1066,9 +1066,8 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
                 s.tone (f, L, 1.0);
                 auto& g = s.segs.back(); g.aStart = g.start + s.smp (0.495); g.aLen = s.smp (0.5);
             }
-        for (double f : { 7019.3, 11027.1, 15031.7 }) if (f * 1.05 < sr / 2) s.tone (f, 0.0, 0.4, "tone_high");   // aliasing check
+        for (double f : { 11027.1, 15031.7 }) if (f * 1.05 < sr / 2) s.tone (f, 0.0, 0.4, "tone_high");   // aliasing check (6 kHz tones cover 7 kHz)
         s.silence (0.3);
-        for (double L : { -12.0, -3.0 }) s.twoTone (60, 7000, 12, L, 1.0, "imd_smpte");
         // IMD grid: low tone x high tone x level (SMPTE-style 4:1)
         for (double lo : { 40.0, 60.0, 120.0 })
             for (double hi : { 3000.0, 7000.0, 12000.0 })
@@ -1082,8 +1081,8 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
         s.stepResponse (1000, -30, -6, 1.0, 1.5, 2.5);
         s.silence (0.3);
         for (double f : { 100.0, 1000.0 }) { s.harmStep (f, -30, -6, 1.0, 2.0, 2.0); s.silence (0.3); }
-        // settled 1 kHz tones (2 s each, measured over the last second) and slow level ramps (-60 -> 0 -> -60 dBFS at 4 dB/s)
-        for (double L : { -36.0, -24.0, -18.0, -12.0, -6.0, -3.0, 0.0 })
+        // settled 1 kHz tones (2 s each, measured over the last second: catches stages slower than the 1 s tones) and slow level ramps (-60 -> 0 -> -60 dBFS at 4 dB/s)
+        for (double L : { -24.0, -12.0, 0.0 })
         {
             s.tone (998.6, L, 2.0, "tone_long");
             auto& g = s.segs.back(); g.aStart = g.start + s.smp (0.995); g.aLen = s.smp (1.0);

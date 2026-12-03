@@ -125,11 +125,11 @@ The setup is saved as `job.json` in the output folder, so a capture can be repea
 
 **Saturation / tone**
 - Tones at 99.7 Hz, 301.3 Hz, 998.6 Hz, 2993.7 Hz, 6007.3 Hz and 10013.7 Hz, at seven levels each (off the sample-rate grid, so aliasing falls between harmonics), 1 s long and measured over the last 0.5 s (harmonics 2–10, THD, even/odd balance). The treble tones show whether tone shaping sits before or after the distortion.
-- Tones at 7, 11 and 15 kHz at 0 dBFS (aliasing).
-- SMPTE two-tone signals (intermodulation).
+- Tones at 11 and 15 kHz at 0 dBFS (aliasing).
+- Intermodulation comes from the IMD grid (60 Hz × 7 kHz is one of its rows).
 - IMD grid: low tones of 40, 60 and 120 Hz × high tones of 3, 7 and 12 kHz × levels of −18, −9 and −3 dBFS (4:1).
 - Exponential sine sweeps at −36, −24, −18, −12, −6 and 0 dBFS, each followed by 0.5 s of silence. Deconvolving with the inverse sweep separates the response of each harmonic.
-- Settled 1 kHz tones at seven levels, 2 s each, measured over the last second.
+- Settled 998.6 Hz tones at −24, −12 and 0 dBFS, 2 s each, measured over the last second (catches stages slower than the 1 s tones).
 - Slow level ramps: a sine at 100 Hz, 1 kHz and 5 kHz, from −60 to 0 dBFS and back at 4 dB/s (harmonics and gain at every level, rising and falling).
 - Transfer curve: 40 Hz sines at −12, −6 and 0 dBFS, 1 s each; output against input over the last 0.5 s.
 - Harmonic steps at 100 Hz and 1 kHz: −30 dBFS for 1 s, −6 dBFS for 2 s, then −30 dBFS for 2 s (how the harmonics settle after a level change).
