@@ -35,6 +35,9 @@ Read CLAUDE.md first. v1.0.0 is the first full GitHub release (tag v1.0.0); late
 - Screen ideas on slices first, then one full run. Beware knife-edge thresholds; keep full-precision parameters.
 
 ## Pending / next
+0. **SAT CLASS A / MODEL B** (v3, 1.0.2): fitted with `H:\Plugin Testsitclassa3` (sim.cpp + fit*.py) on the capture `H:\Plugin Tests\Class A, Class B`.
+   Push-down 0.8-2.5 dB, harmonics ~6-8 dB RMS (notches from two opposite-polarity H2 sources; a phase-aware refit did not help: structural limit).
+   Next step if needed: two nonlinear stages (before and after the level stage), fitted to the ramps with phase.
 1. **Median 1176**: user captured all their 1176s (ratio 4, atk 4, rel 7, Input stepped, saturation tests on). Pack them, fit each to the COMP model,
    line up by program gain, take medians (drop outliers) → new COMP character. Then LA-2A the same way (Peak Reduction stepped, long tails).
 2. Smooth high shelf (sibilance region ~6.5–7 kHz boosted half as much).
