@@ -124,13 +124,14 @@ The setup is saved as `job.json` in the output folder, so a capture can be repea
 - Burst timing grid: noise bursts 10, 50 and 200 ms long, with gaps of 20, 150 and 500 ms.
 
 **Saturation / tone**
-- Tones at 100 Hz, 300 Hz, 1 kHz, 3 kHz, 6 kHz and 10 kHz, at seven levels each, 1 s long and measured over the last 0.5 s (harmonics 2–10, THD, even/odd balance). The treble tones show whether tone shaping sits before or after the distortion.
+- Tones at 99.7 Hz, 301.3 Hz, 998.6 Hz, 2993.7 Hz, 6007.3 Hz and 10013.7 Hz, at seven levels each (off the sample-rate grid, so aliasing falls between harmonics), 1 s long and measured over the last 0.5 s (harmonics 2–10, THD, even/odd balance). The treble tones show whether tone shaping sits before or after the distortion.
 - Tones at 7, 11 and 15 kHz at 0 dBFS (aliasing).
 - SMPTE two-tone signals (intermodulation).
 - IMD grid: low tones of 40, 60 and 120 Hz × high tones of 3, 7 and 12 kHz × levels of −18, −9 and −3 dBFS (4:1).
 - Exponential sine sweeps at −36, −24, −18, −12, −6 and 0 dBFS, each followed by 0.5 s of silence. Deconvolving with the inverse sweep separates the response of each harmonic.
 - Settled 1 kHz tones at seven levels, 2 s each, measured over the last second.
 - Slow level ramps: a sine at 100 Hz, 1 kHz and 5 kHz, from −60 to 0 dBFS and back at 4 dB/s (harmonics and gain at every level, rising and falling).
+- Transfer curve: 40 Hz sines at −12, −6 and 0 dBFS, 1 s each; output against input over the last 0.5 s.
 - Harmonic steps at 100 Hz and 1 kHz: −30 dBFS for 1 s, −6 dBFS for 2 s, then −30 dBFS for 2 s (how the harmonics settle after a level change).
 - Pink noise at three levels.
 - Transients and a level step.
@@ -155,7 +156,8 @@ The setup is saved as `job.json` in the output folder, so a capture can be repea
 
 Measurements per segment, depending on its kind:
 - **Every segment:** RMS in and out, gain, crest factor, peak and DC offset.
-- **Static curve and tones:** output level, harmonics 2–10 relative to the fundamental, THD, even/odd ratio, and non-harmonic energy (aliasing and noise).
+- **Static curve and tones:** output level, harmonics 2–10 relative to the fundamental, THD, even/odd ratio, and non-harmonic energy (aliasing and noise); every harmonic up to Nyquist (`harmonics_db`), the 8 strongest non-harmonic peaks (`spurs_hz_db`, `worst_spur_db`) and the median level between harmonics (`floor_db`).
+- **Transfer curve:** 64 input bins with the mean output while the input rises and while it falls (`transfer_in`, `transfer_up`, `transfer_down`); a gap between the two is bias or memory.
 - **Level steps:** gain before, during and after the step; attack and release times (to 90%, and 10–90%); overshoot; and a flag for a release that hadn't finished.
 - **Sweeps and noise:** response in ⅓-octave bands.
 - **Two-tone signals and the IMD grid:** IMD %, or CCIF d2 and d3.

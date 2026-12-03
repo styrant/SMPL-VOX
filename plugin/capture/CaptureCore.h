@@ -37,7 +37,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.11.1";
+static constexpr const char* kToolVersion = "0.12.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -1059,13 +1059,14 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
     }
     else if (type == saturation)
     {
-        for (double f : { 100.0, 300.0, 1000.0, 3000.0, 6000.0, 10000.0 })   // 6 / 10 kHz: where the treble meets the curve (tone before vs after it)
+        // off-grid frequencies (not whole divisions of 44.1/48/96 kHz), so aliased harmonics land between the real ones and can be told apart
+        for (double f : { 99.7, 301.3, 998.6, 2993.7, 6007.3, 10013.7 })   // 6 / 10 kHz: where the treble meets the curve (tone before vs after it)
             for (double L : { -36.0, -24.0, -18.0, -12.0, -6.0, -3.0, 0.0 }) if (f * 1.05 < sr / 2)
             {   // 1 s, measured over the last 0.5 s, so slow stages have settled
                 s.tone (f, L, 1.0);
                 auto& g = s.segs.back(); g.aStart = g.start + s.smp (0.495); g.aLen = s.smp (0.5);
             }
-        for (double f : { 7000.0, 11000.0, 15000.0 }) if (f * 1.05 < sr / 2) s.tone (f, 0.0, 0.4, "tone_high");   // aliasing check
+        for (double f : { 7019.3, 11027.1, 15031.7 }) if (f * 1.05 < sr / 2) s.tone (f, 0.0, 0.4, "tone_high");   // aliasing check
         s.silence (0.3);
         for (double L : { -12.0, -3.0 }) s.twoTone (60, 7000, 12, L, 1.0, "imd_smpte");
         // IMD grid: low tone x high tone x level (SMPTE-style 4:1)
@@ -1084,11 +1085,18 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
         // settled 1 kHz tones (2 s each, measured over the last second) and slow level ramps (-60 -> 0 -> -60 dBFS at 4 dB/s)
         for (double L : { -36.0, -24.0, -18.0, -12.0, -6.0, -3.0, 0.0 })
         {
-            s.tone (1000, L, 2.0, "tone_long");
+            s.tone (998.6, L, 2.0, "tone_long");
             auto& g = s.segs.back(); g.aStart = g.start + s.smp (0.995); g.aLen = s.smp (1.0);
         }
         s.silence (0.3);
         for (double f : { 100.0, 1000.0, 5000.0 }) { s.satRamp (f, -60, 0, 4); s.silence (0.3); }
+        // transfer curve: slow sines at three levels; output vs input over the last 0.5 s, rising and falling halves apart (bias movement shows as a loop)
+        for (double L : { -12.0, -6.0, 0.0 })
+        {
+            s.tone (40, L, 1.0, "transfer");
+            auto& g = s.segs.back(); g.aStart = g.start + s.smp (0.5); g.aLen = s.smp (0.5);
+        }
+        s.silence (0.3);
     }
     else if (type == target)
     {
@@ -1356,6 +1364,25 @@ static void harmonics (DynamicObject& o, const float* y, int64 n, double f, doub
     o.setProperty ("thd_pct", num (100 * std::sqrt ((pe + po) / p1), 4));
     o.setProperty ("even_odd_db", pe > 0 && po > 0 ? num (pdb (pe / po), 1) : var());
     o.setProperty ("nonharmonic_db", num (pdb (std::max (0.0, total - ph) / p1), 1));   // aliasing + noise, relative to the fundamental
+    // every harmonic up to Nyquist (h2 first), and the strongest non-harmonic peaks (aliasing, hum, modulation)
+    Array<var> all; std::vector<char> mask (s.pow.size(), 0);
+    for (int k = 1; k * f < sr / 2 - 4 * s.df && k <= 200; ++k)
+    {
+        const int c = (int) std::llround (k * f / s.df);
+        for (int j = std::max (0, c - 12); j <= std::min ((int) s.pow.size() - 1, c + 12); ++j) mask[(size_t) j] = 1;
+        if (k >= 2) all.add (num (pdb (bandPow (s, k * f, 4) / p1), 1));
+    }
+    o.setProperty ("harmonics_db", all);
+    std::vector<std::pair<double, int>> pk;
+    for (size_t j = (size_t) std::ceil (15 / s.df) + 1; j + 1 < s.pow.size(); ++j)
+        if (! mask[j] && s.pow[j] > s.pow[j - 1] && s.pow[j] >= s.pow[j + 1]) pk.push_back ({ (double) s.pow[j - 1] + s.pow[j] + s.pow[j + 1], (int) j });
+    std::sort (pk.begin(), pk.end(), [] (auto& a, auto& b) { return a.first > b.first; });
+    Array<var> sp;
+    for (size_t i = 0; i < std::min<size_t> (8, pk.size()); ++i) { Array<var> e; e.add (num (pk[i].second * s.df, 1)); e.add (num (pdb (pk[i].first / p1), 1)); sp.add (e); }
+    o.setProperty ("spurs_hz_db", sp);
+    if (! pk.empty()) o.setProperty ("worst_spur_db", num (pdb (pk[0].first / p1), 1));
+    std::vector<float> fl; for (size_t j = (size_t) std::ceil (15 / s.df); j < s.pow.size(); ++j) if (! mask[j]) fl.push_back (s.pow[j]);
+    if (! fl.empty()) { std::nth_element (fl.begin(), fl.begin() + (long) fl.size() / 2, fl.end()); o.setProperty ("floor_db", num (pdb (fl[fl.size() / 2] / p1), 1)); }   // median bin between harmonics
 }
 
 // 1 ms gain envelope: output minus input level over 2 ms windows (NaN where the input is silent)
@@ -1570,6 +1597,24 @@ static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::v
     o->setProperty ("out_dc", num (dc / std::max<int64> (1, n), 6));
 
     const auto& k = sg.kind;
+    if (k == "transfer" && n > 8)
+    {   // 64 input bins over +-peak; mean output per bin while the input rises and while it falls
+        double pk = 1e-12; for (int64 i = 0; i < n; ++i) pk = std::max (pk, (double) std::abs (xi[i]));
+        constexpr int B = 64; std::array<double, B> su {}, sd {}; std::array<int, B> nu {}, nd {};
+        for (int64 i = 1; i < n; ++i)
+        {
+            const int b = std::clamp ((int) ((xi[i] / pk * 0.5 + 0.5) * B), 0, B - 1);
+            if (xi[i] >= xi[i - 1]) { su[(size_t) b] += yo[i]; ++nu[(size_t) b]; } else { sd[(size_t) b] += yo[i]; ++nd[(size_t) b]; }
+        }
+        Array<var> ai, au, ad;
+        for (int b = 0; b < B; ++b)
+        {
+            ai.add (num (pk * ((b + 0.5) / B * 2 - 1), 5));
+            au.add (nu[(size_t) b] ? num (su[(size_t) b] / nu[(size_t) b], 5) : var());
+            ad.add (nd[(size_t) b] ? num (sd[(size_t) b] / nd[(size_t) b], 5) : var());
+        }
+        o->setProperty ("transfer_in", ai); o->setProperty ("transfer_up", au); o->setProperty ("transfer_down", ad);
+    }
     if (k.startsWith ("static_step") || k.startsWith ("tone"))
     {
         o->setProperty ("out_level_db", num (sg.level + db (ro / std::max (ri, 1e-12)), 2));   // output level of an input at 'level' dBFS peak
@@ -1762,7 +1807,7 @@ static std::vector<char> keepMask (const std::vector<Seg>& segs, int64 n, double
         else if (kd == "transients") keep (g.start, ms (1000));
         else if (kd == "crest" || kd == "pink" || kd == "target_noise") { keep (g.start, ms (300)); keep (g.aStart, ms (300)); }
         else if (kd.startsWith ("static_step")) keep (g.start, ms (30));   // the step itself; the steady part is the snapshot
-        else if (kd.startsWith ("tone") || kd.startsWith ("imd_") || kd == "harm_step" || kd == "sat_ramp") keep (g.start, g.len);   // harmonics over time
+        else if (kd.startsWith ("tone") || kd == "transfer" || kd.startsWith ("imd_") || kd == "harm_step" || kd == "sat_ramp") keep (g.start, g.len);   // harmonics over time
         else if (kd == "ess") keep (g.start, g.len + ms (500));   // with its tail
     }
     return k;
@@ -2391,7 +2436,7 @@ static int runJob (Job job)
                 const auto kind = row["kind"].toString();
                 const auto& mm = row["m"];
                 if (kind == "static_step" && (double) row["freq_hz"] == 1000) a.push_back ({ (double) row["level_db"], mm["out_level_db"].isVoid() ? NAN : (double) mm["out_level_db"] });
-                if ((kind == "tone" || kind == "static_step") && (double) row["freq_hz"] == 1000 && ! mm["thd_pct"].isVoid()) b.push_back ({ (double) row["level_db"], std::log10 (std::max (1e-4, (double) mm["thd_pct"])) });
+                if ((kind == "tone" || kind == "static_step") && std::abs ((double) row["freq_hz"] - 1000) < 5 && ! mm["thd_pct"].isVoid()) b.push_back ({ (double) row["level_db"], std::log10 (std::max (1e-4, (double) mm["thd_pct"])) });
                 if ((kind == "sweep" || (kind == "ess" && (double) row["level_db"] <= -24)) && (double) row["level_db"] < -20 && mm["response_db"].isArray())
                     for (int i = 0; i < mm["response_db"].size(); ++i) if (! mm["response_db"][i].isVoid()) c.push_back ({ thirdOctaves()[(size_t) i], (double) mm["response_db"][i] });
             }
@@ -2423,7 +2468,7 @@ static int runJob (Job job)
                     c1 << (mm["attack_ms"].isVoid() ? String ("-") : String (roundToInt ((double) mm["attack_ms"]))) << " ";
                     c2 << (mm["release_ms"].isVoid() ? String ("-") : String (roundToInt ((double) mm["release_ms"]))) << ((bool) mm["release_incomplete"] ? "+" : "") << " ";
                 }
-                if (job.type != compression && row["kind"].toString() == "tone" && (double) row["freq_hz"] == 1000 && (double) row["level_db"] == -6)
+                if (job.type != compression && row["kind"].toString() == "tone" && std::abs ((double) row["freq_hz"] - 1000) < 5 && (double) row["level_db"] == -6)
                 {
                     c1 = mm["thd_pct"].isVoid() ? String ("-") : String ((double) mm["thd_pct"], 2) + " %";
                     if (mm["h2_h10_db"].isArray()) c2 = String ((double) mm["h2_h10_db"][0], 1) + " / " + String ((double) mm["h2_h10_db"][1], 1);
