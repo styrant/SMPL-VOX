@@ -37,7 +37,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.12.1";
+static constexpr const char* kToolVersion = "0.12.2";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -1597,7 +1597,16 @@ static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::v
 
     const auto& k = sg.kind;
     if (k == "transfer" && n > 8)
-    {   // 64 input bins over +-peak; mean output per bin while the input rises and while it falls
+    {   // 64 input bins over +-peak; mean output per bin while the input rises and while it falls.
+        // The input is re-phased to the output's fundamental first, so linear filtering (phase shift at the test
+        // frequency) doesn't draw a loop: what is left between the rising and falling halves is bias or memory.
+        double re = 0, im = 0, rx = 0, ix = 0;
+        for (int64 i = 0; i < n; ++i) { const double a = 2 * kPi * sg.freq * (double) (sg.aStart + i) / sr; re += yo[i] * std::cos (a); im += yo[i] * std::sin (a); rx += xi[i] * std::cos (a); ix += xi[i] * std::sin (a); }
+        const double dph = std::atan2 (im, re) - std::atan2 (ix, rx), ax = std::hypot (rx, ix) * 2 / (double) n;
+        std::vector<float> xr ((size_t) n);
+        for (int64 i = 0; i < n; ++i) { const double a = 2 * kPi * sg.freq * (double) (sg.aStart + i) / sr; xr[(size_t) i] = (float) (ax * (std::cos (dph) * (rx * std::cos (a) + ix * std::sin (a)) - std::sin (dph) * (ix * std::cos (a) - rx * std::sin (a))) / std::max (1e-30, std::hypot (rx, ix))); }
+        o->setProperty ("transfer_phase_deg", num (std::remainder (dph, 2 * kPi) * 180 / kPi, 2));
+        xi = xr.data();
         double pk = 1e-12; for (int64 i = 0; i < n; ++i) pk = std::max (pk, (double) std::abs (xi[i]));
         constexpr int B = 64; std::array<double, B> su {}, sd {}; std::array<int, B> nu {}, nd {};
         for (int64 i = 1; i < n; ++i)
@@ -1613,6 +1622,7 @@ static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::v
             ad.add (nd[(size_t) b] ? num (sd[(size_t) b] / nd[(size_t) b], 5) : var());
         }
         o->setProperty ("transfer_in", ai); o->setProperty ("transfer_up", au); o->setProperty ("transfer_down", ad);
+        xi = in.data() + sg.aStart;   // back to the real input (xr ends with this block)
     }
     if (k.startsWith ("static_step") || k.startsWith ("tone"))
     {

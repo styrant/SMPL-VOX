@@ -131,7 +131,7 @@ The setup is saved as `job.json` in the output folder, so a capture can be repea
 - Exponential sine sweeps at −36, −24, −18, −12, −6 and 0 dBFS, each followed by 0.5 s of silence. Deconvolving with the inverse sweep separates the response of each harmonic.
 - Settled 998.6 Hz tones at −24, −12 and 0 dBFS, 2 s each, measured over the last second (catches stages slower than the 1 s tones).
 - Slow level ramps: a sine at 100 Hz, 1 kHz and 5 kHz, from −60 to 0 dBFS and back at 4 dB/s (harmonics and gain at every level, rising and falling).
-- Transfer curve: 40 Hz sines at −12, −6 and 0 dBFS, 1 s each; output against input over the last 0.5 s.
+- Transfer curve: 40 Hz sines at −12, −6 and 0 dBFS, 1 s each; output against input over the last 0.5 s, the input re-phased to the output's fundamental first (0.12.2) so filtering doesn't draw a loop.
 - Harmonic steps at 100 Hz and 1 kHz: −30 dBFS for 1 s, −6 dBFS for 2 s, then −30 dBFS for 2 s (how the harmonics settle after a level change).
 - Pink noise at three levels.
 - Transients and a level step.
