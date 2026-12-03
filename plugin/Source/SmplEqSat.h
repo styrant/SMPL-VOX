@@ -195,8 +195,8 @@ public:
         moveDecay = std::exp (-1.0 / (0.25 * sr));
         aMix = 1 - std::exp (-1.0 / (0.003 * sr));
         fadeStep = 1.0 / (0.020 * sr);
-        dcR = std::exp (-2 * 3.14159265358979323846 * 5.0 / sr); cleanA = tubeA = -1;
-        tubeEq[0] = peak (60, 1.0, 1.1); tubeEq[1] = peak (500, 1.0, -0.6); tubeEq[2] = peak (3000, 1.0, -0.6);
+        dcR = std::exp (-2 * 3.14159265358979323846 * 5.0 / sr); cleanA = -1;
+        classAEq[2][0] = peak (60, 1.0, 1.1); classAEq[2][1] = peak (500, 1.0, -0.6); classAEq[2][2] = peak (3000, 1.0, -0.6); classAEq[2][3] = peak (1000, 1.0, 0.0);   // Tube reference's small fixed tone
         classAEq[0][0] = peak (46.5, 0.449, 3.135); classAEq[0][1] = peak (1367.6, 1.350, 0.531); classAEq[0][2] = peak (4378.5, 0.543, -3.078); classAEq[0][3] = peak (15266.3, 0.660, 8.784);   // A-Class Vocal (Mod) tone, fitted to its -24 dB sweeps
         classAEq[1][0] = peak (41.9, 1.686, 1.131); classAEq[1][1] = peak (2021.2, 0.992, -2.135); classAEq[1][2] = peak (5229.2, 0.548, -7.658); classAEq[1][3] = peak (10196.5, 0.200, 9.244);   // A-Class Vocal (Rec) tone -> MODEL B
         caAtt = 1 - std::exp (-1.0 / (0.0005 * sr)); caA = -1;
@@ -205,7 +205,7 @@ public:
 
     void reset()
     {
-        cv.fill (0); dcX.fill (0); dcY.fill (0); for (auto& c : teq) for (auto& z : c) z = {}; for (auto& c : caq) for (auto& z : c) z = {}; caSet = 0; caEnv.fill (0); caGain.fill (1); caMs.fill (0); for (auto& z : caPre) z = 0; for (auto& z : caInv) z = 0; for (auto& z : caPreH) z.fill (0);
+        cv.fill (0); dcX.fill (0); dcY.fill (0); for (auto& c : caq) for (auto& z : c) z = {}; caSet = 0; caEnv.fill (0); caGain.fill (1); caMs.fill (0); for (auto& z : caPre) z = 0; for (auto& z : caInv) z = 0; for (auto& z : caPreH) z.fill (0);
         for (auto& c : xh) c.fill (0);
         for (auto& c : zh) c.fill (0);
         pin = pout = 1e-9; comp = 1; pos = 0; zpos.fill (0); active = 0;
@@ -218,7 +218,7 @@ public:
     {
         f = f >= 8 ? 8 : f >= 4 ? 4 : 2;
         if (f == os) return;
-        os = f; buildFilter(); for (auto& c : zh) c.fill (0); zpos.fill (0); cleanA = tubeA = caA = -1;
+        os = f; buildFilter(); for (auto& c : zh) c.fill (0); zpos.fill (0); cleanA = caA = -1;
     }
 
     // trimDb: drive into the curve only (the curve's output is scaled back, so it changes grit, not level; CLASS A / MODEL B:
@@ -234,11 +234,12 @@ public:
         if (mode != curMode) { prevMode = curMode < 0 ? mode : curMode; curMode = mode; fade = prevMode == mode ? 1.0 : 0.0; }
         const bool fading = fade < 1.0;
         const double wNew = fading ? fade : 1.0;
-        auto sh = [&] (int m, double u, int c) { return m == clean ? cleanShape (u, cv[(size_t) c]) : m == tube ? tubeShape (u) : (m == classA || m == modelB) ? classAShape (u, c, trimG) : shape (u, a, m); };
+        auto sh = [&] (int m, double u, int c) { return m == clean ? cleanShape (u, cv[(size_t) c]) : (m == classA || m == modelB || m == tube) ? classAShape (u, c, trimG) : shape (u, a, m); };
         auto shT = [&] (int m, double u, int c) { return sh (m, u * trimG, c) / trimG; };
-        auto isCa = [] (int m) { return m == classA || m == modelB; };
+        auto isCa = [] (int m) { return m == classA || m == modelB || m == tube; };   // TUBE uses the same path (parameter set 2)
+        auto caIdx = [] (int m) { return m == tube ? 2 : m - classA; };
         const bool caOn = isCa (mode) || (fading && isCa (prevMode));
-        if (caOn) setClassA (a, isCa (mode) ? mode - classA : prevMode - classA);
+        if (caOn) setClassA (a, caIdx (isCa (mode) ? mode : prevMode));
         for (int c = 0; c < numCh; ++c)
         {
             auto& X = xh[(size_t) c];
@@ -264,7 +265,6 @@ public:
             // nonlinearity at the oversampled rate, then decimate
             auto& Z = zh[(size_t) c];
             if (mode == clean || (fading && prevMode == clean)) setClean (a);
-            if (mode == tube || (fading && prevMode == tube)) setTube (a);
             for (int ph = 0; ph < os; ++ph)
             {
                 auto in = [&] (int m) { return isCa (m) ? upP[ph] : up[ph]; };
@@ -274,11 +274,7 @@ public:
             double y = 0;
             for (int k = 0; k < nTaps; ++k) y += h[(size_t) k] * Z[(size_t) ((zpos[(size_t) c] - os - k + 2 * kZ) % kZ)];   // decimate on the phase-0 sample: whole-sample latency
             { const double d = y - dcX[(size_t) c] + dcR * dcY[(size_t) c]; dcX[(size_t) c] = y; dcY[(size_t) c] = d; y = d; }   // 5 Hz DC block in every mode (asymmetric curves shift the wave's centre); always running so a mode change never starts from stale state
-            {   // the Tube reference's small fixed tone: +1 dB around 60 Hz, -0.6 dB around 500 Hz and 3 kHz (always runs, weighted in/out)
-                const double wt = (mode == tube ? wNew : 0.0) + (fading && prevMode == tube ? 1 - wNew : 0.0);
-                double e = y; for (int b = 0; b < 3; ++b) e = tubeEq[b].run (e, teq[(size_t) c][(size_t) b]); y += wt * tWet * (e - y);
-            }
-            {   // CLASS A / MODEL B: undo the treble lift (exact inverse), then the unit's tone (low lift, 4 kHz dip, big air lift)
+            {   // CLASS A / MODEL B / TUBE: undo the pre shelf (exact inverse), then the unit's tone
                 const double wc = (isCa (mode) ? wNew : 0.0) + (fading && isCa (prevMode) ? 1 - wNew : 0.0);
                 if (caOn)
                 {
@@ -436,27 +432,6 @@ private:
     double cleanA = -1, cG = 1, cC = 1, cP = 3, cB = 0, cK = 1, cKc = 0, cKr = 0, cWet = 0, dcR = 0.9993;
     std::array<double, kMaxCh> cv {}, dcX {}, dcY {};
 
-    // TUBE: fitted to a clean tube saturator measured at six drive settings (0..100%). Symmetric (odd harmonics only),
-    // memoryless: y = K * s(G*x), s(u) = u / (1 + |u|^p)^(1/p); parameters interpolated between the measured steps.
-    struct TubeRow { double gDb, kDb, p; };
-    static constexpr TubeRow kTube[6] {
-        { -1.6950, 2.6762, 2.1079 },
-        { 1.9854, -1.0433, 2.2009 },
-        { 8.6124, -7.6257, 2.4237 },
-        { 14.8163, -13.3024, 2.4045 },
-        { 21.0447, -16.7992, 2.5675 },
-        { 27.2488, -17.0314, 2.8808 }
-    };
-    void setTube (double a)
-    {
-        if (a == tubeA) return;
-        tubeA = a;
-        const double d = std::clamp (a, 0.0, 1.0) * 5; const int i = std::min (4, (int) d); const double t = d - i;
-        const auto& L = kTube[i]; const auto& R = kTube[i + 1];
-        tG = std::pow (10.0, (L.gDb + (R.gDb - L.gDb) * t) / 20); tK = std::pow (10.0, (L.kDb + (R.kDb - L.kDb) * t) / 20); tP = L.p + (R.p - L.p) * t;
-        tWet = std::min (1.0, a / 0.2);   // the reference already colours at 0%, so fade it in over the first 20% of the knob
-    }
-    inline double tubeShape (double x) const { const double u = tG * x; return x + tWet * (tK * u / std::pow (1 + std::pow (std::abs (u), tP), 1 / tP) - x); }
     // CLASS A / MODEL B (v4, 1.0.4): fitted in the time domain to a reference class-A vocal strip ("Mod" -> CLASS A, "Rec" -> MODEL B)
     // at 11 drive steps (tones at 6 frequencies x 7 levels: fundamental level and 2nd-5th harmonics; two-tone IMD). Structure:
     //   1st-order treble lift -> peak detector (fast attack, per-drive release) -> range-limited gain (threshold, ratio, max range),
@@ -468,7 +443,7 @@ private:
     // harmonic floor even on quiet input.
     struct CaRow { double gDb, b, tDb, rangeDb, detRelMs, atkMs, relMs, makeDb, c2, c3; };
     struct CaSet { double p, shelfHz, shelfDb, ratio, detAtkMs; CaRow rows[11]; };
-    static constexpr CaSet kCa[2] {
+    static constexpr CaSet kCa[3] {
       // Mod: table curve, pre shelf 14572.4 Hz +18.000 dB, ratio 7.8643, detector attack 0.0561 ms
       { 5.97400, 14572.38, 18.0000, 7.86427, 0.05613, {
         {  -0.0797, -0.02251,  -27.542,   9.505,    0.500,   26.0,  115.0,   7.137, -0.012318, -0.004132 },
@@ -494,7 +469,20 @@ private:
         {  -3.9208,  0.00494,  -33.028,  13.318,    2.864,    1.0,  116.0,   7.603, -0.004265, -0.001521 },
         {   0.8979, -0.02374,  -33.427,  10.987,    1.378,    1.0,  128.0,   6.990, -0.000040, -0.001610 },
         {   2.5661, -0.00515,  -32.439,   8.746,    0.997,    1.0,  139.0,   6.179, -0.002261, -0.001145 },
-        {   4.2343,  0.01344,  -31.452,   6.505,    0.721,    1.0,  147.0,   5.273, -0.004482, -0.000680 } } }
+        {   4.2343,  0.01344,  -31.452,   6.505,    0.721,    1.0,  147.0,   5.273, -0.004482, -0.000680 } } },
+      // Tube: symmetric table curve, pre shelf 47.7 Hz +1.211 dB, no level stage (range ~0), no H2 term
+      { 0.80077, 47.75, 1.2106, 11.25557, 0.70218, {
+        {  -0.9155,  0.00000,  -30.203,  0.0000,    5.609,    1.0,    0.0,   0.133,  0.000000,  0.000245 },
+        {   1.3071,  0.00000,  -29.442,  0.0000,    6.744,    1.0,    0.0,   0.202,  0.000000,  0.000588 },
+        {   1.9197,  0.00000,  -28.680,  0.0000,    8.107,    1.0,  149.0,   0.228,  0.000000,  0.000174 },
+        {   4.3546,  0.00000,  -27.919,  0.0000,    9.747,    1.0,    1.0,   0.381,  0.000000,  0.000271 },
+        {   7.1090,  0.00000,  -27.157,  0.0000,   11.717,    1.0,    1.0,   0.708,  0.000000,  0.000367 },
+        {   9.8955,  0.00000,  -26.776,  0.0000,   12.848,    1.0,    1.0,   1.315,  0.000000,  0.000682 },
+        {  12.6820,  0.00000,  -26.395,  0.0000,   14.087,    1.0,    1.0,   2.524,  0.000000,  0.000997 },
+        {  15.9250,  0.00000,  -26.015,  0.0000,   15.446,    1.0,    1.0,   4.968,  0.000000,  0.000767 },
+        {  19.1680,  0.00000,  -25.634,  0.0000,   16.935,    1.0,    1.0,   7.860,  0.000000,  0.000537 },
+        {  22.3172,  0.00000,  -24.872,  0.0000,   20.360,    1.0,    1.0,  10.807,  0.000000,  0.000614 },
+        {  25.0345,  0.00000,  -24.110,  0.0000,   24.477,    1.0,    1.0,  13.365,  0.000000,  0.000557 } } }
     };
     void setClassA (double a, int set)
     {
@@ -522,14 +510,15 @@ private:
     }
     // curve: log-slope knots at +-kCaKn (positive side, then negative), linear between, flat beyond; integrated once into a table
     static constexpr double kCaKn[11] { 0.05, 0.1, 0.2, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0, 3.0, 5.0 };
-    static constexpr double kCaKnots[2][22] {
+    static constexpr double kCaKnots[3][22] {
         { -0.043865, 0.022834, -0.013354, -0.065694, -0.497599, -0.511910, -0.797672, -2.887080, -1.664901, -2.358502, -2.989710, -0.014648, -0.018171, -0.042378, -0.052255, -0.368415, -0.316000, -1.237862, -1.238912, -3.114233, -5.044350, -6.831923 },
-        { -0.007690, -0.043229, -0.103368, -0.308541, -0.406521, -0.568634, -0.923065, -2.335746, -3.594311, -4.832105, -6.250123, -0.023108, -0.032705, -0.133052, -0.230401, -0.428306, -0.613190, -0.975457, -1.289895, -1.901296, -2.741480, -3.851259 } };
+        { -0.007690, -0.043229, -0.103368, -0.308541, -0.406521, -0.568634, -0.923065, -2.335746, -3.594311, -4.832105, -6.250123, -0.023108, -0.032705, -0.133052, -0.230401, -0.428306, -0.613190, -0.975457, -1.289895, -1.901296, -2.741480, -3.851259 },
+        { -0.004447, -0.012081, -0.031772, -0.088092, -0.202871, -0.382928, -0.900577, -3.326734, -5.221850, -5.838659, -6.138363, -0.004447, -0.012081, -0.031772, -0.088092, -0.202871, -0.382928, -0.900577, -3.326734, -5.221850, -5.838659, -6.138363 } };
     static constexpr double kCaU0 = -16, kCaDu = 0.004; static constexpr int kCaNu = 8001;
-    std::vector<double> caTab[2];
+    std::vector<double> caTab[3];
     void buildCaTables()
     {
-        for (int m = 0; m < 2; ++m)
+        for (int m = 0; m < 3; ++m)
         {
             const double* kp = kCaKnots[m]; const double* kq = kCaKnots[m] + 11;
             auto ls = [&] (double u) { const double a = std::abs (u); const double* k = u >= 0 ? kp : kq; if (a <= kCaKn[0]) return k[0] * a / kCaKn[0];
@@ -581,11 +570,8 @@ private:
         const double A = std::pow (10.0, db / 40), w = 2 * 3.14159265358979323846 * f / sr, al = std::sin (w) / (2 * q), a0 = 1 + al / A;
         Peak p; p.b0 = (1 + al * A) / a0; p.b1 = -2 * std::cos (w) / a0; p.b2 = (1 - al * A) / a0; p.a1 = p.b1; p.a2 = (1 - al / A) / a0; return p;
     }
-    double tubeA = -1, tG = 1, tK = 1, tP = 2, tWet = 0;
-    std::array<Peak, 3> tubeEq {};
-    std::array<std::array<Peak, 4>, 2> classAEq {};
+    std::array<std::array<Peak, 4>, 3> classAEq {};
     std::array<std::array<std::array<double, 2>, 4>, kMaxCh> caq {};
-    std::array<std::array<std::array<double, 2>, 3>, kMaxCh> teq {};
 
     static inline double shape (double u, double a, int mode)
     {
