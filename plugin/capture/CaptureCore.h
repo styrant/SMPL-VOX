@@ -37,7 +37,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.13.0";
+static constexpr const char* kToolVersion = "0.14.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -1096,6 +1096,7 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
             auto& g = s.segs.back(); g.aStart = g.start + s.smp (0.5); g.aLen = s.smp (0.5);
         }
         s.silence (0.3);
+        for (double L : { -24.0, -12.0, -6.0, 0.0 }) s.impulses (L, 2, 0.5);   // single-sample clicks: what impulse-based analyzers feed a nonlinear unit (0.14.0)
     }
     else if (type == target)
     {
@@ -1830,6 +1831,7 @@ static std::vector<char> keepMask (const std::vector<Seg>& segs, int64 n, double
         else if (kd.startsWith ("static_step")) keep (g.start, ms (30));   // the step itself; the steady part is the snapshot
         else if (kd.startsWith ("tone") || kd == "transfer" || kd.startsWith ("imd_") || kd == "harm_step" || kd == "sat_ramp") keep (g.start, g.len);   // harmonics over time
         else if (kd == "ess") keep (g.start, g.len + ms (500));   // with its tail
+        else if (kd == "impulse") keep (g.start, g.len);
     }
     return k;
 }
