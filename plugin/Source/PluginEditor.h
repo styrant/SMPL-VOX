@@ -126,12 +126,15 @@ private:
 
     // FX page (MIX | FX tabs); the MIX page gets a send strip with each FX amount
     std::unique_ptr<ui::PageTabs> pageTabs;
-    static constexpr int kNumFx = 4;   // STEREO, DIMENSION, DELAY, REVERB (only STEREO is built so far)
+    static constexpr int kNumFx = 4;   // STEREO, DIMENSION, DELAY, REVERB
     std::array<std::unique_ptr<ui::Slot>, kNumFx> fxSlots;
     std::array<std::unique_ptr<ui::FxSend>, kNumFx> fxSends;
     std::unique_ptr<ui::GateFader> stereoF;
     std::unique_ptr<ui::PowerToggle> stereoPower;
     std::vector<std::unique_ptr<ui::Readout>> fxLabels;
+    std::vector<std::unique_ptr<Component>> fxOwned;   // DIMENSION / DELAY / REVERB controls, Haas time
+    std::array<ui::PowerToggle*, kNumFx> fxPow {};
+    std::vector<std::unique_ptr<juce::ParameterAttachment>> fxAtts;
     int page = 0;
     void setPage (int p);
 

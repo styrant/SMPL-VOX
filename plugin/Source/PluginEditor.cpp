@@ -2270,10 +2270,10 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     insBtn->onClick = [this] { openPicker (*insBtn, insertPos); };
     picker = std::make_unique<ui::Picker> (*this);
 
-    // ---- FX page: four slots, each two modules wide; only STEREO is built so far
+    // ---- FX page: four slots, each two modules wide
     pageTabs = std::make_unique<ui::PageTabs> (*this);
     pageTabs->onChange = [this] (int pg) { setPage (pg); };
-    pageTabs->fxActive = [this] { return stereoPower != nullptr && stereoPower->on; };
+    pageTabs->fxActive = [this] { for (auto* p : fxPow) if (p != nullptr && p->on) return true; return false; };
     static const char* fxTitles[kNumFx] = { "STEREO", "DIMENSION", "DELAY", "REVERB" };
     for (int k = 0; k < kNumFx; ++k)
     {
@@ -2287,16 +2287,76 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     auto mkLabel = [this] (String t, bool dim) { auto r = std::make_unique<ui::Readout> (*this); r->text = [t] { return t; }; r->dim = dim; fxLabels.push_back (std::move (r)); return fxLabels.back().get(); };
     {
         auto& st = *fxSlots[0];
-        auto* style = mkLabel ("Width", false);
-        style->style = true;
-        st.addAndMakeVisible (*stereoF); st.addAndMakeVisible (*style); st.addAndMakeVisible (*stereoPower);
+        ignoreUnused (mkLabel);
+        auto sw = std::make_unique<ui::ModeSwitch> (*this, *s.getParameter (ids::stereoMode), StringArray { "Width", "Haas" });
+        auto* style = sw.get(); fxOwned.push_back (std::move (sw));
+        auto tc = std::make_unique<ui::Chip> (*this, *s.getParameter (ids::haasMs), "TIME", [] (float v) { return String (v, 1); });
+        auto* time = tc.get(); fxOwned.push_back (std::move (tc));
+        st.addAndMakeVisible (*stereoF); st.addAndMakeVisible (*style); st.addAndMakeVisible (*stereoPower); st.addAndMakeVisible (*time);
         st.power = stereoPower.get();
         stereoPower->rad = 8;
         st.style = style;
-        st.layout = [this] (Rectangle<int> r) { stereoF->setBounds (r.getCentreX() - 20, 46, 40, 88); };
+        st.layout = [this, time] (Rectangle<int> r) { stereoF->setBounds (r.getCentreX() - 20, 46, 40, 88); time->setBounds (r.getCentreX() + 32, 108, 64, 18); };
+        fxPow[0] = stereoPower.get();
     }
-    for (int k = 0; k < kNumFx; ++k)
-        fxSends[(size_t) k] = std::make_unique<ui::FxSend> (*this, fxTitles[k], k == 0 ? s.getParameter (ids::stereo) : nullptr, k == 0 ? s.getParameter (ids::stereoOn) : nullptr);
+    {   // DIMENSION, DELAY, REVERB: mix fader in the middle, settings as chips either side
+        auto own = [this] (auto up) { auto* r = up.get(); fxOwned.push_back (std::move (up)); return r; };
+        auto num = [] (float v) { return String (roundToInt (v)); };
+        auto hz = [] (float v) { return v >= 1000 ? String (v / 1000, v >= 10000 ? 0 : 1) + "k" : String (roundToInt (v)); };
+        std::vector<ui::Chip*> fxLeft;
+        auto build = [&] (int k, const char* mixId, const char* onId, const char* styleId, StringArray styles,
+                          std::vector<std::tuple<const char*, String, ui::Chip::Fmt>> left, std::vector<std::tuple<const char*, String, ui::Chip::Fmt>> right)
+        {
+            auto& sl = *fxSlots[(size_t) k];
+            auto* f = own (std::make_unique<ui::GateFader> (*this, *s.getParameter (mixId), num, 0.0f));
+            auto* pw = own (std::make_unique<ui::PowerToggle> (*this, *s.getParameter (onId)));
+            pw->onChange = [this] { refreshGrey(); }; pw->rad = 8;
+            sl.addAndMakeVisible (*f); sl.addAndMakeVisible (*pw); sl.power = pw; fxPow[(size_t) k] = pw;
+            if (styleId != nullptr) { auto* st = own (std::make_unique<ui::ModeSwitch> (*this, *s.getParameter (styleId), styles)); sl.addAndMakeVisible (*st); sl.style = st; }
+            std::vector<ui::Chip*> L, R;
+            for (auto& [id, lbl, fm] : left)  { auto* c = own (std::make_unique<ui::Chip> (*this, *s.getParameter (id), lbl, fm)); sl.addAndMakeVisible (*c); L.push_back (c); }
+            for (auto& [id, lbl, fm] : right) { auto* c = own (std::make_unique<ui::Chip> (*this, *s.getParameter (id), lbl, fm)); sl.addAndMakeVisible (*c); R.push_back (c); }
+            fxLeft = L;
+            sl.layout = [f, L, R] (Rectangle<int> r)
+            {
+                const int cx = r.getCentreX();
+                f->setBounds (cx - 20, 46, 40, 88);
+                for (size_t i = 0; i < L.size(); ++i) L[i]->setBounds (cx - 104, 40 + 24 * (int) i, 78, 18);
+                for (size_t i = 0; i < R.size(); ++i) R[i]->setBounds (cx + 26, 40 + 24 * (int) i, 78, 18);
+            };
+        };
+        auto pick = [] (StringArray n) { return [n] (float v) { return n[jlimit (0, n.size() - 1, roundToInt (v))]; }; };
+        StringArray notes; for (int i = 0; i < smpl::fx::kNumNotes; ++i) notes.add (smpl::fx::noteName (i));
+        build (1, ids::dimMix, ids::dimOn, ids::dimType, { "Chorus", "Flanger", "Phaser" },
+               { { ids::dimMode, "MODE", pick ({ "Blend", "Vintage" }) }, { ids::dimRate, "RATE", [] (float v) { return String (v, v < 1 ? 2 : 1); } } },
+               { { ids::dimDepth, "DEPTH", num }, { ids::dimFb, "FDBK", num } });
+        build (2, ids::dlyMix, ids::dlyOn, ids::dlyPing, { "Stereo", "Ping-pong" },
+               { { ids::dlySync, "SYNC", pick ({ "Off", "On" }) }, { ids::dlyNote, "NOTE", pick (notes) }, { ids::dlyMs, "MS", num }, { ids::dlyFb, "FDBK", num } },
+               { { ids::dlyPreLo, "PRE LO", hz }, { ids::dlyPreHi, "PRE HI", hz }, { ids::dlyPostLo, "POST LO", hz }, { ids::dlyPostHi, "POST HI", hz } });
+        build (3, ids::revMix, ids::revOn, ids::revSync, { "Free", "Sync" },
+               { { ids::revSize, "SIZE", num }, { ids::revDecay, "DECAY", [] (float v) { return String (v, 1); } }, { ids::revPre, "PRE-DLY", num }, { ids::revDamp, "DAMP", num } },
+               { { ids::revPreLo, "PRE LO", hz }, { ids::revPreHi, "PRE HI", hz }, { ids::revPostLo, "POST LO", hz }, { ids::revPostHi, "POST HI", hz } });
+        {   // REVERB Sync: DECAY and PRE-DLY show note values in the same places
+            StringArray dn, pn; for (int i = 0; i < smpl::fx::kNumDecayNotes; ++i) dn.add (smpl::fx::decayNoteName (i)); for (int i = 0; i < smpl::fx::kNumPreNotes; ++i) pn.add (smpl::fx::preNoteName (i));
+            auto& sl = *fxSlots[3]; auto freeC = fxLeft;
+            auto* dc = own (std::make_unique<ui::Chip> (*this, *s.getParameter (ids::revDecayNote), "DECAY", pick (dn)));
+            auto* pc = own (std::make_unique<ui::Chip> (*this, *s.getParameter (ids::revPreNote), "PRE-DLY", pick (pn)));
+            sl.addChildComponent (*dc); sl.addChildComponent (*pc);
+            auto inner = sl.layout;
+            sl.layout = [inner, dc, pc, freeC] (Rectangle<int> r) { inner (r); dc->setBounds (freeC[1]->getBounds()); pc->setBounds (freeC[2]->getBounds()); };
+            fxAtts.push_back (std::make_unique<ParameterAttachment> (*s.getParameter (ids::revSync), [dc, pc, freeC] (float v)
+            {
+                const bool sy = v > 0.5f; dc->setVisible (sy); pc->setVisible (sy); freeC[1]->setVisible (! sy); freeC[2]->setVisible (! sy);
+            }, nullptr));
+            fxAtts.back()->sendInitialUpdate();
+        }
+    }
+    {
+        static const char* sendAmt[kNumFx] = { ids::stereo, ids::dimMix, ids::dlyMix, ids::revMix };
+        static const char* sendOn[kNumFx]  = { ids::stereoOn, ids::dimOn, ids::dlyOn, ids::revOn };
+        for (int k = 0; k < kNumFx; ++k)
+            fxSends[(size_t) k] = std::make_unique<ui::FxSend> (*this, fxTitles[k], s.getParameter (sendAmt[k]), s.getParameter (sendOn[k]));
+    }
 
     advanced = std::make_unique<ui::AdvancedPanel> (*this, s);
     viewPopup = std::make_unique<ui::ViewPopup> (*this);
@@ -2539,7 +2599,7 @@ void SmplLvlEditor::refreshGrey()
     for (auto& m : mods)
         if (m.slot != nullptr && m.power != nullptr)
             m.slot->setState (! m.power->on, bypassed || matched);
-    if (fxSlots[0] != nullptr && stereoPower != nullptr) fxSlots[0]->setState (! stereoPower->on, bypassed || matched);
+    for (int k = 0; k < kNumFx; ++k) if (fxSlots[(size_t) k] != nullptr && fxPow[(size_t) k] != nullptr) fxSlots[(size_t) k]->setState (! fxPow[(size_t) k]->on, bypassed || matched);
     if (pageTabs != nullptr) pageTabs->repaint();
 }
 

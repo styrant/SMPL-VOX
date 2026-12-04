@@ -14,6 +14,7 @@
 #include "SmplDeEss.h"
 #include "SmplEqSat.h"
 #include "SmplTune.h"
+#include "SmplFx.h"
 
 #include <algorithm>
 #include <array>
@@ -162,6 +163,7 @@ struct Params
     int   delta = 0;              // 0 off, 1 whole plugin (processed - dry), 2 + module id: that module's output - its input
     float tuneSpeed = 0.75f, tuneHum = 0.2f; int tuneKey = 0, tuneScale = 1; bool tuneOn = true;   // TUNE
     float stereoWidth = 0;        // FX: STEREO amount 0..1 (0 = off), after the module chain
+    smpl::fx::Params fx;          // FX: STEREO Haas, DIMENSION, DELAY, REVERB (after STEREO)
 };
 
 class Engine
@@ -207,6 +209,7 @@ public:
         for (int c = 0; c < kMaxCh; ++c) { dPre[c].assign ((size_t) maxLatency() + 1, 0.0); dOut[c].assign ((size_t) maxLatency() + 1, 0.0); padBuf[c].assign ((size_t) maxLatency() + 1, 0.0); }
         dPos = 0;
         stBuf.assign ((size_t) std::max (1, (int) std::lround (kStereoDelayS * sr)), 0.0);
+        fxRack.prepare (sr);
         lcCur = kLcIdle; lcSet = -1; lcActive = false;
         reset();
     }
@@ -237,7 +240,7 @@ public:
         std::fill (std::begin (gApplied), std::end (gApplied), 99.0);
         haveLong = false;
         inMs = outMs = 0; inPk = outPk = 0; clipIn = clipOut = false;
-        std::fill (stBuf.begin(), stBuf.end(), 0.0); stPos = 0; stW = 0;
+        std::fill (stBuf.begin(), stBuf.end(), 0.0); stPos = 0; stW = 0; fxRack.reset();
     }
 
     // ch: array of channel pointers (1 or 2), processed in place.
@@ -347,6 +350,7 @@ public:
                     const double m = 0.5 * (x[0] + x[1]), d = stBuf[(size_t) stPos];
                     stBuf[(size_t) stPos] = m; stPos = (stPos + 1) % (int) stBuf.size();
                     if (stW > 1e-6) { const double sd = stW * d; x[0] += sd; x[1] -= sd; }
+                    fxRack.process (x, p.fx);
                 }
                 if (p.delta == 1)       for (int c = 0; c < numCh; ++c) dk[c] = x[c] - dry[c] * inG;          // everything SMPL VOX changes
                 else if (dm >= 0)       for (int c = 0; c < numCh; ++c) dk[c] = ring (dOut[c], dk[c], latency() - latAt, true);   // align to full latency
@@ -391,6 +395,7 @@ public:
 
     static constexpr double kStereoDelayS = 0.008604;   // measured: side = input delayed 8.604 ms, gain = amount
     std::vector<double> stBuf; int stPos = 0; double stW = 0;
+    smpl::fx::Rack fxRack;
 
     // delta delay lines (one write per sample at dPos; read d samples back)
     std::vector<double> dPre[kMaxCh], dOut[kMaxCh], padBuf[kMaxCh];

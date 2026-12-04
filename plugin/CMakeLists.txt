@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SMPL_VOX VERSION 1.0.5)
+project(SMPL_VOX VERSION 1.1.1)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -78,7 +78,7 @@ endif()
 # SMPL Capture: renders test signals through any VST3 while stepping its parameters (training / modelling data)
 option(SMPL_CAPTURE "Build the smpl-capture tool" ON)
 if(SMPL_CAPTURE)
-    juce_add_gui_app(smpl_capture PRODUCT_NAME "SMPL Capture" COMPANY_NAME "SMPL" VERSION 0.13.0)
+    juce_add_gui_app(smpl_capture PRODUCT_NAME "SMPL Capture" COMPANY_NAME "SMPL" VERSION 0.14.0)
     target_sources(smpl_capture PRIVATE capture/CaptureApp.cpp)
     set_target_properties(smpl_capture PROPERTIES OUTPUT_NAME "smpl-capture")
     target_compile_definitions(smpl_capture PRIVATE

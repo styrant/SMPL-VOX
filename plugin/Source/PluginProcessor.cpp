@@ -93,6 +93,50 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
     // FX page
     p.push_back (std::make_unique<P> (ParameterID { ids::stereo, 1 }, "Stereo Width", NormalisableRange<float> (0, 100, 0.1f), 50.0f, A().withStringFromValueFunction (pct)));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::stereoOn, 1 }, "Stereo On", false));
+    {
+        auto lin = [&] (const char* id, const char* nm, float lo, float hi, float def, String unit, float skewMid = -1)
+        {
+            NormalisableRange<float> r (lo, hi, 0.01f); if (skewMid > 0) r.setSkewForCentre (skewMid);
+            p.push_back (std::make_unique<P> (ParameterID { id, 1 }, nm, r, def, A().withStringFromValueFunction ([unit] (float v, int) { return String (v, v < 10 ? 1 : 0) + unit; })));
+        };
+        auto ch = [&] (const char* id, const char* nm, StringArray o, int def) { p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { id, 1 }, nm, o, def)); };
+        auto on = [&] (const char* id, const char* nm, bool def) { p.push_back (std::make_unique<AudioParameterBool> (ParameterID { id, 1 }, nm, def)); };
+        ch (ids::stereoMode, "Stereo Mode", { "Width", "Haas" }, 0);
+        lin (ids::haasMs, "Haas Time", 1, 40, 12, " ms");
+        on (ids::dimOn, "Dimension On", false);
+        ch (ids::dimType, "Dimension Type", { "Chorus", "Flanger", "Phaser" }, 0);
+        ch (ids::dimMode, "Dimension Mode", { "Blend", "Vintage" }, 0);
+        lin (ids::dimRate, "Dimension Rate", 0.05f, 10, 0.6f, " Hz", 1);
+        lin (ids::dimDepth, "Dimension Depth", 0, 100, 40, "");
+        lin (ids::dimFb, "Dimension Feedback", 0, 90, 0, "");
+        lin (ids::dimMix, "Dimension Mix", 0, 100, 50, "");
+        on (ids::dlyOn, "Delay On", false);
+        on (ids::dlySync, "Delay Sync", true);
+        StringArray notes; for (int i = 0; i < smpl::fx::kNumNotes; ++i) notes.add (smpl::fx::noteName (i));
+        ch (ids::dlyNote, "Delay Note", notes, 5);
+        lin (ids::dlyMs, "Delay Time", 1, 2000, 250, " ms", 250);
+        on (ids::dlyPing, "Delay Ping-Pong", false);
+        lin (ids::dlyFb, "Delay Feedback", 0, 95, 30, "");
+        lin (ids::dlyMix, "Delay Mix", 0, 100, 20, "");
+        lin (ids::dlyPreLo, "Delay Pre Low Cut", 20, 2000, 200, " Hz", 200);
+        lin (ids::dlyPreHi, "Delay Pre High Cut", 1000, 20000, 8000, " Hz", 6000);
+        lin (ids::dlyPostLo, "Delay Post Low Cut", 20, 2000, 20, " Hz", 200);
+        lin (ids::dlyPostHi, "Delay Post High Cut", 1000, 20000, 20000, " Hz", 6000);
+        on (ids::revOn, "Reverb On", false);
+        lin (ids::revSize, "Reverb Size", 0, 100, 50, "");
+        lin (ids::revDecay, "Reverb Decay", 0.2f, 10, 1.8f, " s", 2);
+        lin (ids::revPre, "Reverb Pre-Delay", 0, 200, 20, " ms", 40);
+        lin (ids::revDamp, "Reverb Damp", 0, 100, 50, "");
+        lin (ids::revMix, "Reverb Mix", 0, 100, 20, "");
+        lin (ids::revPreLo, "Reverb Pre Low Cut", 20, 2000, 600, " Hz", 200);
+        lin (ids::revPreHi, "Reverb Pre High Cut", 1000, 20000, 10000, " Hz", 6000);
+        lin (ids::revPostLo, "Reverb Post Low Cut", 20, 2000, 20, " Hz", 200);
+        lin (ids::revPostHi, "Reverb Post High Cut", 1000, 20000, 20000, " Hz", 6000);
+        on (ids::revSync, "Reverb Sync", false);
+        StringArray dn, pn; for (int i = 0; i < smpl::fx::kNumDecayNotes; ++i) dn.add (smpl::fx::decayNoteName (i)); for (int i = 0; i < smpl::fx::kNumPreNotes; ++i) pn.add (smpl::fx::preNoteName (i));
+        ch (ids::revDecayNote, "Reverb Decay Note", dn, 3);
+        ch (ids::revPreNote, "Reverb Pre-Delay Note", pn, 1);
+    }
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::bypass, 1 }, "Bypass", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::matchBypass, 1 }, "Matched Bypass", false));
     return { p.begin(), p.end() };
@@ -184,7 +228,23 @@ void SmplLvlProcessor::run (AudioBuffer<float>& buffer, bool forceBypass)
     p.satLoHz = raw.satLo->load(); p.satHiHz = raw.satHi->load();
     p.delta = (int) raw.delta->load();
     p.matchedBypass = raw.matchBypass->load() > 0.5f;
-    p.stereoWidth = stereoOn->load() > 0.5f ? stereoAmt->load() / 100.0f : 0.0f;
+    {
+        auto v = [this] (const char* id) { return apvts.getRawParameterValue (id)->load(); };
+        auto& f = p.fx;
+        const bool haas = v (ids::stereoMode) > 0.5f;
+        p.stereoWidth = stereoOn->load() > 0.5f && ! haas ? stereoAmt->load() / 100.0f : 0.0f;
+        f.stereoMode = haas ? 1 : 0; f.haas = stereoOn->load() > 0.5f && haas ? stereoAmt->load() / 100.0f : 0.0f; f.haasMs = v (ids::haasMs);
+        f.dimOn = v (ids::dimOn) > 0.5f; f.dimType = (int) v (ids::dimType); f.dimMode = (int) v (ids::dimMode);
+        f.dimRate = v (ids::dimRate); f.dimDepth = v (ids::dimDepth) / 100; f.dimFb = v (ids::dimFb) / 100; f.dimMix = v (ids::dimMix) / 100;
+        f.dlyOn = v (ids::dlyOn) > 0.5f; f.dlySync = v (ids::dlySync) > 0.5f; f.dlyNote = (int) v (ids::dlyNote); f.dlyMs = v (ids::dlyMs);
+        f.dlyPing = v (ids::dlyPing) > 0.5f; f.dlyFb = v (ids::dlyFb) / 100; f.dlyMix = v (ids::dlyMix) / 100;
+        f.dlyPreLo = v (ids::dlyPreLo); f.dlyPreHi = v (ids::dlyPreHi); f.dlyPostLo = v (ids::dlyPostLo); f.dlyPostHi = v (ids::dlyPostHi);
+        f.revOn = v (ids::revOn) > 0.5f; f.revSize = v (ids::revSize) / 100; f.revDecay = v (ids::revDecay); f.revPreMs = v (ids::revPre);
+        f.revDamp = v (ids::revDamp) / 100; f.revMix = v (ids::revMix) / 100;
+        f.revPreLo = v (ids::revPreLo); f.revPreHi = v (ids::revPreHi); f.revPostLo = v (ids::revPostLo); f.revPostHi = v (ids::revPostHi);
+        f.revSync = v (ids::revSync) > 0.5f; f.revDecayNote = (int) v (ids::revDecayNote); f.revPreNote = (int) v (ids::revPreNote);
+        if (auto* ph = getPlayHead()) if (auto pos = ph->getPosition()) if (auto b = pos->getBpm()) f.bpm = *b;
+    }
     // a switched-off module gets its neutral setting (bit-transparent, latency kept)
     const auto off = [this] (int id) { return modOn[(size_t) id]->load() < 0.5f; };
     if (off (smpl::kLowCut)) p.lowCutHz = 0;
