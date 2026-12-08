@@ -2292,7 +2292,23 @@ public:
         g.setColour (th().dim);
         g.drawText ("Theme", Rectangle<float> (12, 12, 80, 20), Justification::centredLeft);
         g.drawText ("Size", Rectangle<float> (12, 44, 80, 20), Justification::centredLeft);
-        g.drawText ("Accent hue", Rectangle<float> (12, 76, 120, 16), Justification::centredLeft);
+        g.drawText ("Labels", Rectangle<float> (12, 76, 80, 20), Justification::centredLeft);
+        g.drawText ("Accent hue", Rectangle<float> (12, 108, 120, 16), Justification::centredLeft);
+
+        // labels seg
+        const auto ls = labRect();
+        for (int i = 0; i < 2; ++i)
+        {
+            auto b = ls.withWidth (ls.getWidth() / 2).translated (i * ls.getWidth() / 2, 0);
+            const bool sel = (i == 1) == ed.getLabels();
+            g.setColour (sel ? th().acc : th().seg);
+            g.fillRect (b);
+            g.setColour (sel ? th().onAcc : th().dim);
+            g.setFont (uiFont (10.0f, true));
+            g.drawText (i == 0 ? "OFF" : "ON", b, Justification::centred);
+        }
+        g.setColour (th().edge);
+        g.drawRect (ls, 1.0f);
 
         // size seg
         const auto zs = sizeRect();
@@ -2338,10 +2354,10 @@ public:
 
         // updates
         g.setColour (th().edge);
-        g.fillRect (12.0f, 126.0f, (float) getWidth() - 24, 1.0f);
+        g.fillRect (12.0f, 158.0f, (float) getWidth() - 24, 1.0f);
         g.setColour (th().dim);
         g.setFont (uiFont (11.0f));
-        g.drawText ("Version " + UpdateCheck::installedVersion(), Rectangle<float> (12, 134, (float) getWidth() - 24, 16), Justification::centredLeft);
+        g.drawText ("Version " + UpdateCheck::installedVersion(), Rectangle<float> (12, 166, (float) getWidth() - 24, 16), Justification::centredLeft);
         const auto b = updRect();
         const auto st = upd.getState();
         const bool hot = st == UpdateCheck::available;
@@ -2371,6 +2387,8 @@ public:
         const auto seg = segRect();
         if (seg.contains (e.position)) { ed.setView (e.position.x > seg.getCentreX(), ed.getHue()); return; }
         const auto zs = sizeRect();
+        const auto ls = labRect();
+        if (ls.contains (e.position)) { ed.setLabels (e.position.x > ls.getCentreX()); repaint(); return; }
         if (zs.contains (e.position)) { ed.setUiScale (kSizes[jlimit (0, 3, (int) ((e.position.x - zs.getX()) / zs.getWidth() * 4))]); repaint(); return; }
         draggingHue = hueRect().expanded (0, 8).contains (e.position);
         mouseDrag (e);
@@ -2386,8 +2404,9 @@ public:
 private:
     Rectangle<float> segRect() const { return { (float) getWidth() - 12 - 100, 12, 100, 20 }; }
     Rectangle<float> sizeRect() const { return { (float) getWidth() - 12 - 120, 44, 120, 20 }; }
-    Rectangle<float> hueRect() const { return { 14, 100, (float) getWidth() - 28, 10 }; }
-    Rectangle<float> updRect() const { return { 12, 156, (float) getWidth() - 24, 22 }; }
+    Rectangle<float> labRect() const { return { (float) getWidth() - 12 - 100, 76, 100, 20 }; }
+    Rectangle<float> hueRect() const { return { 14, 132, (float) getWidth() - 28, 10 }; }
+    Rectangle<float> updRect() const { return { 12, 188, (float) getWidth() - 24, 22 }; }
     static constexpr float kSizes[4] = { 0.8f, 1.0f, 1.25f, 1.5f };
     bool draggingHue = false;
     UpdateCheck upd;
@@ -2996,6 +3015,17 @@ public:
         const auto led = ledR().toFloat().reduced (3);
         if (on && ! greyAll) { g.setColour ((soloed ? th().warn : th().acc).withAlpha (0.35f)); g.fillEllipse (led.expanded (2)); }
         g.setColour (on ? (soloed ? th().warn : th().acc) : th().ledOff); g.fillEllipse (led);
+        if (! ed.getLabels())
+        {
+            const float x0 = (float) ledR().getRight() + 4, avail = (float) getWidth() - x0 - 6;
+            float fs = 9.5f, tw = 0;   // long names (DIMENSION 2) shrink to fit the tile
+            { const auto fnt = uiFont (fs, selected); for (auto ch : title) { const float w = GlyphArrangement::getStringWidth (fnt, String::charToString (ch)); tw += ch == ' ' ? w * 0.5f : w + 2.0f; } }
+            if (tw > avail) fs = jmax (6.5f, fs * avail / tw);
+            g.setColour ((selected ? th().ink : th().dim).withMultipliedAlpha (a)); g.setFont (uiFont (fs, selected));
+            Knob::drawSpaced (g, title, x0, (float) (getHeight() - 12) / 2, 12);
+        }
+        else
+        {
         g.setColour (th().dim.withMultipliedAlpha (a)); g.setFont (uiFont (9.0f));
         Knob::drawSpaced (g, title, (float) ledR().getRight() + 2, 7, 12);
         g.setColour (th().ink.withMultipliedAlpha (a)); g.setFont (uiFont (13.0f, true));
@@ -3003,6 +3033,7 @@ public:
         auto bar = Rectangle<float> (11, (float) getHeight() - 11, (float) getWidth() - 22, 4);
         g.setColour (th().edge); g.fillRoundedRectangle (bar, 2);
         if (activity > 0.005f) { g.setColour (th().acc.withMultipliedAlpha (a)); g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * jlimit (0.0f, 1.0f, activity)), 2); }
+        }
         if (showX && removable && ! dragging)
         {
             const auto xr = xRect().toFloat();
@@ -3034,8 +3065,8 @@ public:
         pressed = false;
     }
 private:
-    Rectangle<int> ledR() const { return { 5, 2, 16, 16 }; }
-    Rectangle<int> xRect() const { return { getWidth() - 20, 4, 15, 15 }; }
+    Rectangle<int> ledR() const { return ed.getLabels() ? Rectangle<int> { 5, 2, 16, 16 } : Rectangle<int> { 7, (getHeight() - 16) / 2, 16, 16 }; }
+    Rectangle<int> xRect() const { return { getWidth() - 20, ed.getLabels() ? 4 : (getHeight() - 15) / 2, 15, 15 }; }
     std::unique_ptr<ParameterAttachment> att;
     Point<float> down; bool pressed = false, showX = false, overX = false;
 };
@@ -3049,7 +3080,7 @@ public:
     std::vector<int> seps;   // x of thin separators
     String title;
     bool greyAll = false, moduleOff = false;
-    static constexpr int kLeftW = 170;
+    static constexpr int kLeftW = 170, kBarH = 44;   // body keeps its old width (panel - kLeftW), left-aligned under the bar
     void setFace (std::unique_ptr<Face> f) { face = std::move (f); if (face) { addAndMakeVisible (*face); resized(); } repaint(); }
     void paint (Graphics& g) override
     {
@@ -3057,15 +3088,16 @@ public:
         g.setColour (th().sub); g.fillRoundedRectangle (r, 14);
         g.setColour (th().acc.withAlpha (0.7f)); g.drawRoundedRectangle (r, 14, 1);
         g.setColour (th().edge);
-        for (int x : seps) g.fillRect ((float) x, 18.0f, 1.0f, (float) getHeight() - 36);
+        g.fillRect (14.0f, (float) kBarH, (float) getWidth() - 28, 1.0f);
+        for (int x : seps) g.fillRect ((float) x, (float) kBarH + 16, 1.0f, (float) getHeight() - kBarH - 32);
         g.setColour (th().ink); g.setFont (uiFont (14.0f, true));
-        Knob::drawSpaced (g, title, 22, 20, 20);
+        Knob::drawSpaced (g, title, 22, (kBarH - 20) / 2.0f, 20);
     }
     void paintOverChildren (Graphics& g) override
     {
         if (! moduleOff && ! greyAll) return;
         g.setColour (th().sub.withAlpha (0.65f));
-        g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (1).withTrimmedLeft ((float) kLeftW), 13);
+        g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (1).withTrimmedTop ((float) kBarH + 1), 13);
     }
     void resized() override { if (face) face->setBounds (getLocalBounds()); }
 };
@@ -3079,8 +3111,8 @@ static constexpr int kW = 1100, kH = 712;
 static constexpr float kMinScale = 0.6f, kMaxScale = 2.0f;
 static constexpr int kPad = 24, kSpecY = 62;
 static constexpr int kGridY = 206, kGridH = 490, kCardH = 238, kGap = 10, kCols = 4;   // grid view
-static constexpr int kTileY = 270, kTileH = 112, kTileCols = 8, kFocusY = 394;       // focus view
-static int specH (int view) { return view == 1 ? 132 : 196; }
+static constexpr int kTileCols = 12, kFocusH = 346;   // focus view: spectrum, the module panel, then the chain (one row, a second past 12)
+static int tileRowH (bool labels) { return labels ? 52 : 30; }
 
 namespace
 {
@@ -3180,6 +3212,7 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     light = prefs->getBoolValue ("light", false);
     hue = (float) prefs->getDoubleValue ("hue", 350.0);
     scale = jlimit (kMinScale, kMaxScale, (float) prefs->getDoubleValue ("scale", 1.0));
+    labels = prefs->getBoolValue ("labels", false);
     th = ui::Theme::make (light, hue);
     content.setSize (kW, kH);
 
@@ -3474,8 +3507,8 @@ void SmplLvlEditor::buildFace (int uid, int kind, ui::Face& f)
         if (stId != nullptr)
         {
             const auto names = styleNamesOf (base);
-            list = f.add (std::make_unique<StyleList> (*this, P (stId), names, names.size() > 5 ? 2 : 1));
-            if (base == smpl::kShape) list->rowH = 20;
+            if (base == smpl::kShape) { style = f.add (std::make_unique<ModeSwitch> (*this, P (stId), names)); shapeColours (*style); }
+            else list = f.add (std::make_unique<StyleList> (*this, P (stId), names, names.size()));
         }
         if (base == smpl::kTune)
         {   // key + excluded notes: the same switch as on the card, opens the key picker
@@ -3486,17 +3519,22 @@ void SmplLvlEditor::buildFace (int uid, int kind, ui::Face& f)
             keySw->onClick = [this, keySw] { KeyPicker::open (*this, *keySw, proc.apvts); };
         }
         focusBox->title = titleOf (uid);
-        const bool longT = focusBox->title.length() >= 8;   // DE-ESS 2, DIMENSION ..: delta + power go under the title
-        left = [pw, dl, tabs, list, keySw, longT] (Rectangle<int>& r)
+        float tw = 0;   // title width as FocusBox draws it (spaced)
+        { const auto fnt = uiFont (14.0f, true); for (auto ch : focusBox->title) { const float w = GlyphArrangement::getStringWidth (fnt, String::charToString (ch)); tw += ch == ' ' ? w * 0.5f : w + 2.0f; } }
+        auto* shapeSw = base == smpl::kShape ? style : nullptr;
+        const int nStyles = list != nullptr ? styleNamesOf (base).size() : 0;
+        left = [pw, dl, tabs, list, keySw, shapeSw, tw, nStyles] (Rectangle<int>& r)
         {
-            const int L = FocusBox::kLeftW, dy = longT ? 30 : 0;
-            if (dl) dl->setBounds (L - 70, 20 + dy, 22, 16);
-            pw->setBounds (L - 42, 14 + dy, 28, 28);
-            int y = 54 + dy;
-            if (tabs) { tabs->setBounds (20, y, L - 36, 24); y += 32; }
-            if (keySw) { keySw->setBounds (20, y, L - 36, 34); y += 40; }
-            if (list) list->setBounds (20, y, L - 36, list->preferredHeight());
-            r = r.withTrimmedLeft (L);
+            const int H = FocusBox::kBarH;
+            int x = 22 + roundToInt (tw) + 14;
+            if (dl) { dl->setBounds (x, (H - 16) / 2, 22, 16); x += 30; }
+            pw->setBounds (x, (H - 28) / 2, 28, 28);
+            int rx = r.getRight() - 16;
+            if (list) { const int w = nStyles * 74; rx -= w; list->setBounds (rx, (H - 24) / 2, w, 24); rx -= 14; }
+            if (shapeSw) { rx -= 170; shapeSw->setBounds (rx, (H - 30) / 2, 170, 30); rx -= 14; }
+            if (keySw) { rx -= 150; keySw->setBounds (rx, (H - 30) / 2, 150, 30); rx -= 14; }
+            if (tabs) { rx -= 64; tabs->setBounds (rx, (H - 24) / 2, 64, 24); }
+            r = r.withTrimmedTop (H).withWidth (r.getWidth() - FocusBox::kLeftW);
         };
     }
     // the per-module part lays out 'body'; the style row sits under it on the card front
@@ -3974,7 +4012,7 @@ void SmplLvlEditor::buildFace (int uid, int kind, ui::Face& f)
         if (focus) { fseps->clear(); left (r); r = r.reduced (16, 10); }
         else if (front && styleRow) { auto sr = r.removeFromBottom (36); if (style) style->setBounds (sr.withSizeKeepingCentre (jmin (sr.getWidth() - 60, 170), 30)); }
         if (body) body (r);
-        if (focus) { focusBox->seps = { FocusBox::kLeftW }; for (int x : *fseps) focusBox->seps.push_back (x); focusBox->repaint(); }
+        if (focus) { focusBox->seps.clear(); for (int x : *fseps) focusBox->seps.push_back (x); focusBox->repaint(); }
     };
 }
 
@@ -4042,9 +4080,9 @@ Rectangle<int> SmplLvlEditor::gridCell (int i) const
 
 Rectangle<int> SmplLvlEditor::tileCell (int i, int n) const
 {
-    const int rows = jmax (1, (n + kTileCols - 1) / kTileCols), gap = rows > 2 ? 6 : 8;
-    const int w = (tileBox.getWidth() - (kTileCols - 1) * 8) / kTileCols, h = (tileBox.getHeight() - (rows - 1) * gap) / rows;
-    return { (i % kTileCols) * (w + 8), (i / kTileCols) * (h + gap), w, h };
+    const int cols = jlimit (8, kTileCols, n), rows = jmax (1, (n + cols - 1) / cols), gap = 6;
+    const int w = (tileBox.getWidth() - (cols - 1) * gap) / cols, h = (tileBox.getHeight() - (rows - 1) * gap) / rows;
+    return { (i % cols) * (w + gap), (i / cols) * (h + gap), w, h };
 }
 
 void SmplLvlEditor::layoutItems (bool animate)
@@ -4083,7 +4121,7 @@ void SmplLvlEditor::syncOrder()
     addCard->setVisible (canAdd); addTile->setVisible (canAdd);
     if (! order.has (sel)) { if (order.size() > 0) selectModule (order[0]); else { sel = -1; buildFocus(); } }
     else if (focusBox != nullptr && focusBox->face != nullptr && sel < smpl::kNumModules && smpl::secondOf (smpl::baseModule (sel)) >= 0) buildFocus();   // instance tabs: 1 | 2 or 1 | +
-    layoutItems (true);
+    if ((int) (cells().size() + kTileCols - 1) / kTileCols != chainRows) layoutContent(); else layoutItems (true);
     refreshGrey();
     content.repaint();
 }
@@ -4161,6 +4199,15 @@ void SmplLvlEditor::layoutSize()
     resized();
 }
 
+void SmplLvlEditor::setLabels (bool b)
+{
+    labels = b;
+    if (prefs) { prefs->setValue ("labels", b); prefs->saveIfNeeded(); }
+    layoutContent();
+    for (auto& it : items) it.tile->repaint();
+    content.repaint();
+}
+
 void SmplLvlEditor::setView (bool l, float h)
 {
     light = l;
@@ -4225,17 +4272,19 @@ void SmplLvlEditor::layoutContent()
     linkBtn->setBounds (W - kPad - 28 - 72, 20, 28, 28);
     deltaBtn->setBounds (W - kPad - 28 - 108, 20, 28, 28);
     viewToggle->setBounds (W - kPad - 28 - 108 - 12 - 76, 20, 76, 28);
-    viewPopup->setBounds (kPad, 54, 230, 190);
+    viewPopup->setBounds (kPad, 54, 230, 222);
 
-    const int sh = specH (view);
+    chainRows = jmax (1, (int) (cells().size() + kTileCols - 1) / kTileCols);
+    const int chainH = chainRows * tileRowH (labels) + (chainRows - 1) * 6, tileY = kH - 16 - chainH, focusY = tileY - 10 - kFocusH;
+    const int sh = view == 1 ? 132 : focusY - 10 - kSpecY;
     inMeter->setBounds (18, kSpecY - 10, 44, sh + 10);
     outMeter->setBounds (W - 62, kSpecY - 10, 44, sh + 10);
     spectrum->setBounds (kPad + 38, kSpecY, W - 2 * kPad - 76, sh);
 
     gridVp->setBounds (kPad, kGridY, W - 2 * kPad, kGridH);
     gridVp->getVerticalScrollBar().setColour (ScrollBar::thumbColourId, th.edge.brighter (0.4f));
-    tileBox.setBounds (kPad, kTileY, W - 2 * kPad, kTileH);
-    focusBox->setBounds (kPad, kFocusY, W - 2 * kPad, kH - kFocusY - 16);
+    tileBox.setBounds (kPad, tileY, W - 2 * kPad, chainH);
+    focusBox->setBounds (kPad, focusY, W - 2 * kPad, kFocusH);
     layoutItems (false);
 }
 

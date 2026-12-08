@@ -59,6 +59,8 @@ int main (int argc, char** argv)
         proc.setStateInformation (mb.getData(), (int) mb.getSize());
     }
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    struct LabelsRestore { SmplLvlEditor* e = nullptr; bool was = false; ~LabelsRestore() { if (e) e->setLabels (was); } } labelsRestore;
+    if (std::getenv ("LABELS")) if (auto* se = dynamic_cast<SmplLvlEditor*> (ed.get())) { labelsRestore = { se, se->getLabels() }; se->setLabels (true); }
     juce::AudioBuffer<float> buf (2, 512); juce::MidiBuffer midi;
     size_t pos = 0;
     auto feed = [&] (int ms)
@@ -190,12 +192,12 @@ int main (int argc, char** argv)
     snap (juce::String (argv[2]) + "_promote.png");
     proc.setOrder (smpl::kDefaultOrder);
     feed (300);
-    // the theme popup (hidden child sized 230 x 190): show it for a second snapshot
+    // the theme popup (hidden child sized 230 x 222): show it for a second snapshot
     std::function<void (juce::Component&)> openPopup = [&] (juce::Component& c)
     {
         for (auto* k : c.getChildren())
         {
-            if (! k->isVisible() && k->getWidth() == 230 && k->getHeight() == 190) { k->setVisible (true); k->toFront (false); }
+            if (! k->isVisible() && k->getWidth() == 230 && k->getHeight() == 222) { k->setVisible (true); k->toFront (false); }
             openPopup (*k);
         }
     };

@@ -73,6 +73,8 @@ public:
     float getHue() const { return hue; }
     float getUiScale() const { return scale; }
     void setUiScale (float s) { scale = s; layoutSize(); }
+    bool getLabels() const { return labels; }
+    void setLabels (bool b);
 
     SmplLvlProcessor& proc;
     void openAddMenu();
@@ -92,6 +94,8 @@ private:
 
     ui::Content content;
     float scale = 1.0f;
+    bool labels = false;   // chain tiles: name only (off) or name + value + activity (on); prefs "labels"
+    int chainRows = 1;
     bool ready = false;
     ui::Theme th;
     bool light = false;
