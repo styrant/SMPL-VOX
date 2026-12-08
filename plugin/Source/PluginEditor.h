@@ -21,6 +21,12 @@ class IconButton;
 class PresetBar;
 class ViewPopup;
 class AdvancedPanel;
+class Face;
+class Card;
+class Tile;
+class FocusBox;
+class ViewToggle;
+class StyleList;
 class ToggleBtn;
 class LowCutSlider;
 class GateFader;
@@ -65,9 +71,17 @@ public:
     void setView (bool light, float hue);
     bool isLight() const { return light; }
     float getHue() const { return hue; }
+    float getUiScale() const { return scale; }
+    void setUiScale (float s) { scale = s; layoutSize(); }
 
     SmplLvlProcessor& proc;
     void openAddMenu();
+    std::unique_ptr<juce::Component> valueEntry;   // typed value box (right-click > Type value)
+
+    // 0 focus view, 1 grid view; the selected module (focus view); every card flipped or not (editor_snapshot uses these)
+    void setViewMode (int v);
+    void selectModule (int uid);
+    void flipAll (bool f);
 
 private:
     void timerCallback() override;
@@ -84,59 +98,53 @@ private:
     float hue = 350.0f;
     std::unique_ptr<juce::PropertiesFile> prefs;
 
-    std::unique_ptr<ui::IconButton> viewBtn, bypassBtn, cogBtn, matchBtn;
+    std::unique_ptr<ui::IconButton> viewBtn, bypassBtn, matchBtn, deltaBtn, linkBtn;
+    std::unique_ptr<ui::ViewToggle> viewToggle;
     std::unique_ptr<ui::TrimMeter> inMeter, outMeter;
     std::unique_ptr<ui::Spectrum> spectrum;
-    void refreshGrey();
-    std::unique_ptr<ui::IconButton> deltaBtn;
     std::unique_ptr<ui::PresetBar> presetBar;
-    std::unique_ptr<juce::ParameterAttachment> deltaAtt;
-    int deltaVal = 0;
-    // one slot per module id (only the ones in the chain are shown)
-    struct ModUi
-    {
-        std::unique_ptr<ui::Slot> slot;
-        std::unique_ptr<juce::Component> body;
-        std::vector<std::unique_ptr<juce::Component>> own;
-        ui::DeltaBtn* delta = nullptr; ui::PowerToggle* power = nullptr; ui::MeterBar* meter = nullptr;
-        ui::Knob* deAmt = nullptr; ui::Knob* deThr = nullptr; juce::Component* live = nullptr;
-    };
-    std::array<ModUi, smpl::kNumModules> mods;
-    std::unique_ptr<ui::AddSlot> addSlot;
-    std::unique_ptr<ui::PlusBtn> insBtn;
-    std::unique_ptr<ui::Picker> picker;
-    int insertPos = -1;
-    bool dragOut = false;
-    std::vector<int> sepX;
-    struct Geo { float w, x0; bool full; };
-    Geo geo() const;
-    void syncOrder();
-    void openPicker (juce::Component& anchor, int pos);
-    smpl::Order order = smpl::kDefaultOrder;
-    int dragId = -1;
-    int focusModule() const;   // module under the mouse (or being adjusted) -> spectrum zoom
-    double tonalDb (double f) const;
-    void layoutSlots (bool animate);
-    void dragSlot (int id, float x);
-    std::unique_ptr<ui::AdvancedPanel> advanced;
     std::unique_ptr<ui::ViewPopup> viewPopup;
-    std::unique_ptr<juce::ParameterAttachment> bypassAtt, matchAtt;
-    bool matched = false;
-    bool bypassed = false;
+    std::unique_ptr<juce::ParameterAttachment> bypassAtt, matchAtt, linkAtt;
+    bool matched = false, bypassed = false, linked = false;
+    int deltaVal = 0;
+    void syncDelta();
+    void refreshGrey();
 
-    // FX page (MIX | FX tabs); the MIX page gets a send strip with each FX amount
-    std::unique_ptr<ui::PageTabs> pageTabs;
-    static constexpr int kNumFx = 4;   // STEREO, DIMENSION, DELAY, REVERB
-    std::array<std::unique_ptr<ui::Slot>, kNumFx> fxSlots;
-    std::array<std::unique_ptr<ui::FxSend>, kNumFx> fxSends;
-    std::unique_ptr<ui::GateFader> stereoF;
-    std::unique_ptr<ui::PowerToggle> stereoPower;
-    std::vector<std::unique_ptr<ui::Readout>> fxLabels;
-    std::vector<std::unique_ptr<Component>> fxOwned;   // DIMENSION / DELAY / REVERB controls, Haas time
-    std::array<ui::PowerToggle*, kNumFx> fxPow {};
-    std::vector<std::unique_ptr<juce::ParameterAttachment>> fxAtts;
-    int page = 0;
-    void setPage (int p);
+    // chain modules 0..14 (smpl ids) and the FX 15..18: a card (grid view) and a tile (focus view) each
+    static constexpr int kNumUid = smpl::kNumModules;   // effects are chain modules since 1.1.29
+    struct Item
+    {
+        std::unique_ptr<ui::Card> card;
+        std::unique_ptr<ui::Tile> tile;
+        std::vector<std::unique_ptr<juce::Component>> own;
+        ui::DeltaBtn* delta = nullptr;
+    };
+    std::array<Item, kNumUid> items;
+    std::unique_ptr<juce::Viewport> gridVp;
+    juce::Component gridBox, tileBox;
+    std::unique_ptr<ui::AddSlot> addCard, addTile;
+    std::unique_ptr<ui::FocusBox> focusBox;
+    ui::DeltaBtn* focusDelta = nullptr;
+    std::unique_ptr<ui::Picker> picker;
+    int view = 0, sel = -1, dragId = -1, resTab = 0;
+    juce::uint32 flipMask = 0;
+    smpl::Order order = smpl::kDefaultOrder;
+    std::vector<int> cells() const;                    // grid / tile order: chain, -1 for the "+", then FX
+    void buildFace (int uid, int kind, ui::Face& f);   // kind 0 card front, 1 card back, 2 focus panel
+    bool hasBack (int uid) const;
+    void buildFocus();
+    void syncOrder();
+    void layoutItems (bool animate);
+    void dragItem (int uid, juce::Point<float> p);
+    void openPicker (juce::Component& anchor);
+    void setResTab (int t);
+    void saveUi();
+    juce::String titleOf (int uid) const;
+    juce::String summaryOf (int uid) const;
+    float activityOf (int uid) const;
+    juce::RangedAudioParameter* onParamOf (int uid) const;
+    juce::Rectangle<int> gridCell (int i) const;
+    juce::Rectangle<int> tileCell (int i, int n) const;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SmplLvlEditor)
 };

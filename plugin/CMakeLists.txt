@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SMPL_VOX VERSION 1.1.1)
+project(SMPL_VOX VERSION 1.5.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,6 +15,14 @@ else()
         GIT_TAG 9.0.7
         GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(JUCE)
+endif()
+
+# host-native right-click menu with plugin items (see cmake/PatchJuce.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchJuce.cmake)
+if(JUCE_DIR)
+    smpl_patch_juce("${JUCE_DIR}")
+else()
+    smpl_patch_juce("${juce_SOURCE_DIR}")
 endif()
 
 option(SMPL_VOX_STANDALONE "Also build the standalone app (future editor)" OFF)
@@ -65,6 +73,8 @@ target_link_libraries(SMPL_VOX
 
 # Offline DSP test (no JUCE needed)
 add_executable(engine_test tests/engine_test.cpp)
+add_executable(res_test tests/res_test.cpp)
+add_executable(limit_test tests/limit_test.cpp)
 
 # Editor snapshot test (renders the UI with audio flowing; used to check the analyzer and layout)
 option(SMPL_VOX_SNAPSHOT_TEST "Build the editor snapshot test" OFF)
@@ -78,7 +88,7 @@ endif()
 # SMPL Capture: renders test signals through any VST3 while stepping its parameters (training / modelling data)
 option(SMPL_CAPTURE "Build the smpl-capture tool" ON)
 if(SMPL_CAPTURE)
-    juce_add_gui_app(smpl_capture PRODUCT_NAME "SMPL Capture" COMPANY_NAME "SMPL" VERSION 0.14.0)
+    juce_add_gui_app(smpl_capture PRODUCT_NAME "SMPL Capture" COMPANY_NAME "SMPL" VERSION 0.17.0)
     target_sources(smpl_capture PRIVATE capture/CaptureApp.cpp)
     set_target_properties(smpl_capture PROPERTIES OUTPUT_NAME "smpl-capture")
     target_compile_definitions(smpl_capture PRIVATE

@@ -1,4 +1,4 @@
-// Offline TUNE test: tune_test in.f32 out.f32 (env SPEED 0..100, KEY 0..11, SCALE 0 chromatic / 1 major / 2 minor, HUM 0..100); writes track.txt
+// Offline TUNE test: tune_test in.f32 out.f32 (env TIME ms, MIX 0..100, KEY 0..11, SCALE 0 chromatic / 1 major / 2 minor, HUM 0..100); writes track.txt
 #include "SmplTune.h"
 #include <cstdio>
 #include <cstdlib>
@@ -9,7 +9,7 @@ int main (int argc, char** argv)
     while ((r = std::fread (b, 4, 4096, f)) > 0) x.insert (x.end(), b, b + r); std::fclose (f);
     smpl::Tuner t; t.prepare (48000);
     auto E = [] (const char* k, double d) { const char* v = std::getenv (k); return v ? std::atof (v) : d; };
-    t.setParams (E ("SPEED", 100) / 100, (int) E ("KEY", 9), (int) E ("SCALE", 0), E ("HUM", 0) / 100);
+    t.setParams (E ("TIME", 0), (int) E ("KEY", 9), (int) E ("SCALE", 0), E ("HUM", 0) / 100, E ("MIX", 100) / 100);
     FILE* p = std::fopen ("track.txt", "w");
     auto t0 = std::chrono::steady_clock::now();
     for (size_t i = 0; i < x.size(); ++i)

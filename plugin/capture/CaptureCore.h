@@ -37,7 +37,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.14.0";
+static constexpr const char* kToolVersion = "0.17.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -66,9 +66,9 @@ static double pdb (double pow) { return 10.0 * std::log10 (std::max (pow, 1e-24)
 static var num (double v, int places = 3) { if (! std::isfinite (v)) return {}; const double m = std::pow (10.0, places); return std::round (v * m) / m; }
 
 // ======================================================================= capture types and parameter roles
-enum Type { compression = 1, saturation = 2, other = 3, target = 4, deesser = 5, stereo = 6 };
-static String typeName (int t) { return t == compression ? "compression" : t == saturation ? "saturation" : t == target ? "target" : t == deesser ? "deesser" : t == stereo ? "stereo" : "other"; }
-static int typeFromName (const String& n) { return n == "compression" ? compression : n == "saturation" ? saturation : n == "target" ? target : n == "deesser" ? deesser : n == "stereo" ? stereo : other; }
+enum Type { compression = 1, saturation = 2, other = 3, target = 4, deesser = 5, stereo = 6, pitch = 7 };
+static String typeName (int t) { return t == compression ? "compression" : t == saturation ? "saturation" : t == target ? "target" : t == deesser ? "deesser" : t == stereo ? "stereo" : t == pitch ? "pitch" : "other"; }
+static int typeFromName (const String& n) { return n == "compression" ? compression : n == "saturation" ? saturation : n == "target" ? target : n == "deesser" ? deesser : n == "stereo" ? stereo : n == "pitch" ? pitch : other; }
 
 enum class Policy { grid, allChoices, fixed };
 struct RoleDef { String key, label, hint; Policy policy; int n; bool sweep; };
@@ -126,6 +126,15 @@ static std::vector<RoleDef> rolesFor (int type)
             { "feedback", "FEEDBACK / REGEN",           "",                                           Policy::grid, 3, false },
             { "mode",     "MODE / TYPE / STYLE",        "e.g. Chorus / Flanger, Room / Plate / Hall",  Policy::allChoices, 0, false },
             { "dryWet",   "DRY/WET (if separate)",      "held fixed",                                 Policy::fixed, 0, false },
+        };
+    if (type == pitch)
+        return {
+            { "speed",    "RETUNE SPEED / TIME",        "",                                           Policy::grid, 4, false },
+            { "scale",    "SCALE / KEY MODE",           "e.g. Chromatic, Major",                      Policy::allChoices, 0, false },
+            { "humanize", "HUMANIZE / FLEX",            "",                                           Policy::grid, 3, false },
+            { "key",      "KEY / ROOT",                 "held at C",                                  Policy::fixed, 0, false },
+            { "formant",  "FORMANT",                    "held off",                                   Policy::fixed, 0, false },
+            { "mix",      "MIX",                        "held at 100%",                               Policy::fixed, 0, false },
         };
     return {
         { "main",     "MAIN CONTROL", "the control that matters most", Policy::grid, 5, true },
@@ -660,6 +669,55 @@ struct Stim
         segs.push_back (s);
         return segs.back();
     }
+    // voice-like tone: harmonics with a rough vowel shape, pitch from cents (t) = MIDI note x 100 + cents.
+    // The phase carries over between calls, so notes written back to back are legato.
+    double vPhase = 0;
+    void voice (double sec, double L, const std::function<double (double)>& cents, double fadeIn = 0.01, double fadeOut = 0.01, double breathDb = -200)
+    {
+        const double B = breathDb < -150 ? 0.0 : std::pow (10.0, breathDb / 20);   // breath noise re the voice (rms)
+        const int64 n = smp (sec), fi = smp (fadeIn), fo = smp (fadeOut);
+        auto amp = [] (double hz) { return 1 + 2.5 * std::exp (-std::pow ((hz - 700) / 350, 2)) + 1.5 * std::exp (-std::pow ((hz - 1150) / 450, 2)) + 0.6 * std::exp (-std::pow ((hz - 2600) / 600, 2)); };
+        const double A = std::pow (10.0, L / 20);
+        for (int64 i = 0; i < n; ++i)
+        {
+            const double t = (double) i / sr, f = 440 * std::pow (2.0, (cents (t) - 6900) / 1200);
+            vPhase += 2 * kPi * f / sr; if (vPhase > 2 * kPi * 64) vPhase -= 2 * kPi * 64;
+            double v = 0, norm = 0; const int K = std::min (40, (int) (0.45 * sr / f));
+            for (int k = 1; k <= K; ++k) { const double a = amp (k * f) / k; v += a * std::sin (k * vPhase); norm += a; }
+            const double w = i < fi ? 0.5 * (1 - std::cos (kPi * (double) i / (double) fi)) : i > n - fo ? 0.5 * (1 - std::cos (kPi * (double) (n - i) / (double) fo)) : 1.0;
+            double nz = 0;
+            if (B > 0)
+            {
+                const double g = (rng.nextFloat() + rng.nextFloat() + rng.nextFloat() - 1.5) * 2.0;   // ~unit rms
+                bHp = 0.96 * (bHp + g - bX); bX = g; bLp += 0.55 * (bHp - bLp);                       // ~300 Hz .. 6 kHz
+                nz = B * 0.45 * bLp * 2.2 * (0.6 + 0.4 * std::cos (vPhase));
+            }
+            x.push_back ((float) (A * w * (v / norm * 1.6 + nz)));
+        }
+    }
+    double bHp = 0, bX = 0, bLp = 0;
+    // consonant-like noise: band-limited hiss (fricative) or a click plus a short burst (plosive), at level L (rms dBFS)
+    void consonant (bool plosive, double sec, double L)
+    {
+        const int64 n = smp (sec); const double A = std::pow (10.0, L / 20) * 1.41;
+        double h = 0, hx = 0, l = 0;
+        for (int64 i = 0; i < n; ++i)
+        {
+            const double t = (double) i / sr, g = (rng.nextFloat() + rng.nextFloat() + rng.nextFloat() - 1.5) * 2.0;
+            const double fc = plosive ? 0.5 : 0.2;   // high-pass pole: plosive broader, fricative brighter
+            h = (1 - fc) * (h + g - hx); hx = g; l += 0.8 * (h - l);
+            const double env = plosive ? (t < 0.004 ? 4.0 * (1 - t / 0.004) + std::exp (-t / 0.012) : std::exp (-t / 0.012))
+                                       : std::min ({ 1.0, t / 0.02, (sec - t) / 0.02 });
+            x.push_back ((float) (A * l * env));
+        }
+    }
+    // one held note (MIDI), detuned by det cents; kind pitch_*; freq = the in-tune note, high = the detune
+    Seg& note (int midi, double det, double sec, double L, const String& kind, double fadeIn = 0.01, double fadeOut = 0.01)
+    {
+        const auto s = now(); voice (sec, L, [midi, det] (double) { return midi * 100.0 + det; }, fadeIn, fadeOut);
+        auto& g = addSeg (kind, s, now() - s); g.freq = 440 * std::pow (2.0, (midi - 69) / 12.0); g.level = L; g.high = det;
+        g.variant = String (det > 0 ? "+" : "") + String (det, 0) + " c"; return g;
+    }
     void silence (double sec, const String& kind = {})
     {
         const auto s = now(); x.resize ((size_t) (s + smp (sec)), 0.0f);
@@ -941,6 +999,18 @@ struct Stim
             auto& g = addSeg ("impulse", s, len); g.level = L;
         }
     }
+    // single-sample clicks on top of a held sine (the tone keeps the unit at a working level)
+    void clicksOverTone (double f, double toneDb, double clickDb, int count, double gapSec)
+    {
+        sineRun (f, -200, toneDb, smp (0.3), 0.005);
+        for (int k = 0; k < count; ++k)
+        {
+            const auto s = now(); sineRun (f, toneDb, toneDb, smp (gapSec), 0.0);
+            x[(size_t) s + (size_t) smp (0.01)] += (float) std::pow (10.0, clickDb / 20);
+            auto& g = addSeg ("impulse_tone", s, smp (gapSec)); g.level = clickDb; g.freq = f; g.high = toneDb;
+        }
+        sineRun (f, toneDb, -200, smp (0.005), 0.005); phase = 0;
+    }
     // same RMS, different peakiness: separates peak, true-peak and RMS detection
     void crestSet (double Lrms, double sec)
     {
@@ -1097,6 +1167,8 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
         }
         s.silence (0.3);
         for (double L : { -24.0, -12.0, -6.0, 0.0 }) s.impulses (L, 2, 0.5);   // single-sample clicks: what impulse-based analyzers feed a nonlinear unit (0.14.0)
+        for (double T : { -24.0, -12.0 }) s.clicksOverTone (100, T, -6, 3, 0.25);   // clicks riding a held tone: transient response at a working level (0.15.0)
+        for (double f : { 100.0, 1000.0 }) s.harmStep (f, -24, -6, 0.3, 0.05, 0.3);  // short level bursts over a held tone
     }
     else if (type == target)
     {
@@ -1119,6 +1191,75 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
         }
         for (double L : { -24.0, -12.0 }) s.pinkLevel (L, 2.0);
         s.transients (-6, 0.5, 2.0);
+    }
+    else if (type == pitch)
+    {
+        // pitch correction (0.16.0; breathy notes and consonants 0.17.0). Capture it twice: scale Chromatic, then Major with the key at C.
+        // Held notes include C#, F#, A#, D# (outside C major): in Major they show which way the tuner sends them.
+        const double L = -18;
+        for (int m : { 45, 48, 49, 52, 54, 58, 63, 69 })
+            for (double d : { -40.0, -25.0, -10.0, 10.0, 25.0, 40.0 }) { s.note (m, d, 0.7, L, "pitch_hold"); s.silence (0.12); }
+        s.silence (0.3);
+        // legato: a C major run up and down, then jumps; every note detuned, no gaps
+        {
+            const int run[] = { 48, 50, 52, 53, 55, 57, 59, 60, 59, 57, 55, 53, 52, 50, 48, 53, 48, 55, 48, 60, 55, 48 };
+            int i = 0;
+            for (int m : run) { const double d = (i % 2 ? -20.0 : 20.0); s.note (m, d, 0.4, L, "pitch_step", i == 0 ? 0.01 : 0.0, i == 21 ? 0.01 : 0.0); ++i; }
+            s.silence (0.3);
+        }
+        // glides through the note boundaries
+        for (auto [from, to, sec] : { std::tuple<double, double, double> { 5700 - 100, 5700 + 100, 2.0 }, { 5700 + 100, 5700 - 100, 2.0 }, { 5700, 6000, 3.0 }, { 6000, 5700, 3.0 } })
+        {
+            const auto st = s.now(); s.voice (sec, L, [=] (double t) { return from + (to - from) * t / sec; });
+            auto& g = s.addSeg ("pitch_glide", st, s.now() - st); g.freq = 440 * std::pow (2.0, (from / 100 - 69) / 12); g.freq2 = 440 * std::pow (2.0, (to / 100 - 69) / 12); g.level = L;
+            g.variant = String (from / 100, 0) + " to " + String (to / 100, 2) + ", " + String (sec, 0) + " s";
+            s.silence (0.15);
+        }
+        // vibrato on a slightly sharp A3
+        for (double rate : { 4.5, 5.5, 6.5 }) for (double depth : { 15.0, 40.0, 80.0 })
+        {
+            const auto st = s.now(); s.voice (1.5, L, [=] (double t) { return 5710 + depth * std::sin (2 * kPi * rate * t); });
+            auto& g = s.addSeg ("pitch_vibrato", st, s.now() - st); g.freq = 220; g.freq2 = rate; g.level = L; g.high = depth;
+            g.variant = String (rate, 1) + " Hz +-" + String (depth, 0) + " c"; s.silence (0.12);
+        }
+        // scoops into a note: from -150 c, on pitch after 80 ms, then held slightly sharp
+        for (int m : { 48, 52, 55, 60 })
+        {
+            const auto st = s.now(); s.voice (0.7, L, [m] (double t) { const double u = std::min (1.0, t / 0.08); return m * 100.0 + 10 - 160 * (1 - u * u * (3 - 2 * u)); });
+            auto& g = s.addSeg ("pitch_scoop", st, s.now() - st); g.freq = 440 * std::pow (2.0, (m - 69) / 12.0); g.level = L; g.high = 10; g.variant = "-150 c to +10 c in 80 ms";
+            s.silence (0.12);
+        }
+        // slow drift around a note
+        {
+            const auto st = s.now(); s.voice (4.0, L, [] (double t) { return 5700 + 30 * std::sin (2 * kPi * 0.5 * t); });
+            auto& g = s.addSeg ("pitch_drift", st, s.now() - st); g.freq = 220; g.freq2 = 0.5; g.level = L; g.high = 30; g.variant = "+-30 c at 0.5 Hz";
+        }
+        s.silence (0.3);
+        // 0.17.0 quality material. Breathy notes: voice plus breath noise, detuned +30 c (freq2 = breath dB re voice)
+        for (auto [m, bdb] : { std::pair<int, double> { 57, -24.0 }, { 57, -14.0 }, { 52, -18.0 }, { 60, -18.0 } })
+        {
+            const auto st = s.now(); s.voice (1.0, L, [m] (double) { return m * 100.0 + 30; }, 0.03, 0.03, bdb);
+            auto& g = s.addSeg ("pitch_breathy", st, s.now() - st); g.freq = 440 * std::pow (2.0, (m - 69) / 12.0); g.freq2 = bdb; g.level = L; g.high = 30;
+            g.variant = "breath " + String (bdb, 0) + " dB"; s.silence (0.15);
+        }
+        // consonants: fricative or plosive straight into a note detuned +25 c, and a fricative between two legato notes
+        // (freq2 = where the voiced part starts in the segment, s)
+        for (auto [m, plo] : { std::pair<int, bool> { 55, false }, { 60, false }, { 55, true }, { 60, true } })
+        {
+            const auto st = s.now(); const double cs = plo ? 0.05 : 0.14;
+            s.consonant (plo, cs, L - 4); s.voice (0.6, L, [m] (double) { return m * 100.0 + 25; }, 0.015, 0.03);
+            auto& g = s.addSeg ("pitch_consonant", st, s.now() - st); g.freq = 440 * std::pow (2.0, (m - 69) / 12.0); g.freq2 = cs; g.level = L; g.high = 25;
+            g.variant = String (plo ? "plosive" : "fricative") + " + note"; s.silence (0.15);
+        }
+        for (int m : { 52, 57 })
+        {
+            const auto st = s.now();
+            s.voice (0.5, L, [m] (double) { return m * 100.0 - 20; }, 0.02, 0.02); s.consonant (false, 0.1, L - 4);
+            s.voice (0.5, L, [m] (double) { return (m + 2) * 100.0 + 20; }, 0.02, 0.03);
+            auto& g = s.addSeg ("pitch_consonant", st, s.now() - st); g.freq = 440 * std::pow (2.0, (m - 69) / 12.0); g.freq2 = 0.5; g.level = L; g.high = -20;
+            g.variant = "note + fricative + note"; s.silence (0.15);
+        }
+        s.silence (0.5);
     }
     else if (type == stereo)
     {
@@ -1207,6 +1348,7 @@ static bool loadStimFrom (const File& dir, Stim& st, String& err)
         g.aStart = (int64) v["analysis_start"]; g.aLen = (int64) v["analysis_length"];
         g.freq = (double) v["freq_hz"]; g.freq2 = (double) v["freq2_hz"]; g.level = (double) v["level_db"];
         g.file = v["stem"].toString(); g.variant = v["variant"].toString();
+        if (g.kind.startsWith ("pitch_")) g.high = (double) v["m"]["detune_cents"];
         g.stimSplit = v["stimulus_split"].toString().isEmpty() ? String ("train") : v["stimulus_split"].toString();
         if (g.kind == "sat_ramp") { g.high = (double) v["m"]["high_db"]; g.tUp = g.start + (int64) std::llround (st.sr * 0.3); g.tDown = g.tUp + (int64) std::llround (st.sr * (g.high - g.level) / 4); }
         else if (g.kind == "step_response" || g.kind == "harm_step")   // edges: found in the signal (first sample above / below the mid level)
@@ -1517,6 +1659,7 @@ static var measureStereo (const Seg& sg, const std::vector<float>& in, const std
         o->setProperty ("side_delay_ms", num (1000.0 * (double) bl / sr, 3));
         o->setProperty ("side_match", num (best, 3));
     }
+    if (k == "impulse_tone") o->setProperty ("tone_db", sg.high);
     if (k == "impulse")
     {
         for (int c = 0; c < 2; ++c)
@@ -1583,6 +1726,32 @@ static var measureStereo (const Seg& sg, const std::vector<float>& in, const std
     return var (o);
 }
 
+// pitch at sample c (YIN on a 4x decimated copy, then refined at the full rate); 0 = no clear pitch
+static double pitchAt (const std::vector<float>& v, int64 c, double sr, double fLo, double fHi)
+{
+    const int D = 4, W = (int) (sr * 0.03 / D), tMin = std::max (2, (int) (sr / D / fHi)), tMax = (int) std::ceil (sr / D / fLo) + 1;
+    const int64 a = c - (int64) (W + tMax) * D / 2;
+    if (a < 0 || a + (int64) (W + tMax + 2) * D >= (int64) v.size()) return 0;
+    std::vector<double> d ((size_t) W + tMax + 2);
+    for (int i = 0; i < W + tMax + 2; ++i) { double s = 0; for (int k = 0; k < D; ++k) s += v[(size_t) (a + i * D + k)]; d[(size_t) i] = s / D; }
+    std::vector<double> e ((size_t) tMax + 2, 0.0); double cum = 0; int best = -1;
+    for (int tau = 1; tau <= tMax + 1; ++tau)
+    {
+        double s = 0; for (int j = 0; j < W; ++j) { const double q = d[(size_t) j] - d[(size_t) (j + tau)]; s += q * q; }
+        cum += s; e[(size_t) tau] = s * tau / std::max (cum, 1e-20);
+    }
+    for (int tau = tMin; tau < tMax; ++tau) if (e[(size_t) tau] < 0.2 && e[(size_t) tau] <= e[(size_t) tau - 1] && e[(size_t) tau] <= e[(size_t) tau + 1]) { best = tau; break; }
+    if (best < 0) return 0;
+    // refine at the full rate: squared difference around D x best, parabola through the minimum
+    const int Wf = W * D, t0 = best * D;
+    auto sq = [&] (int tau) { double s = 0; for (int j = 0; j < Wf; ++j) { const double q = v[(size_t) (a + j)] - v[(size_t) (a + j + tau)]; s += q * q; } return s; };
+    int bt = t0; double bv = 1e300;
+    for (int tau = t0 - D; tau <= t0 + D; ++tau) if (tau > 1 && a + Wf + tau < (int64) v.size()) { const double s = sq (tau); if (s < bv) { bv = s; bt = tau; } }
+    const double l = sq (bt - 1), r = sq (bt + 1), den = l - 2 * bv + r;
+    const double tau = bt + (den > 0 ? 0.5 * (l - r) / den : 0.0);
+    return sr / tau;
+}
+
 static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::vector<float>& out, const std::vector<float>& genv, double sr)
 {
     auto* o = new DynamicObject();
@@ -1608,6 +1777,28 @@ static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::v
     o->setProperty ("out_dc", num (dc / std::max<int64> (1, n), 6));
 
     const auto& k = sg.kind;
+    if (k.startsWith ("pitch_"))
+    {
+        // pitch every 10 ms, input and output, in cents re A4 = 440 Hz (null: no clear pitch); output is searched
+        // around the input's note so octave errors don't count
+        const double f0 = sg.freq2 > 0 && k == "pitch_glide" ? std::sqrt (sg.freq * sg.freq2) : sg.freq;
+        Array<var> ic, oc; const int64 hop = (int64) std::llround (0.01 * sr);
+        double sum = 0; int cnt = 0;
+        for (int64 c = sg.start; c < sg.start + sg.len; c += hop)
+        {
+            const double fi = pitchAt (in, c, sr, f0 * 0.6, f0 * 1.7), fo = pitchAt (out, c, sr, f0 * 0.6, f0 * 1.7);
+            const double ci = fi > 0 ? 1200 * std::log2 (fi / 440) : NAN, co = fo > 0 ? 1200 * std::log2 (fo / 440) : NAN;
+            ic.add (num (ci, 1)); oc.add (num (co, 1));
+            if (c > sg.start + sg.len * 6 / 10 && std::isfinite (co)) { sum += co; ++cnt; }   // settled: last 40 %
+        }
+        o->setProperty ("pitch_hop_ms", 10); o->setProperty ("in_cents", ic); o->setProperty ("out_cents", oc);
+        o->setProperty ("detune_cents", num (sg.high, 1));
+        if (cnt > 0)
+        {
+            const double nominal = 1200 * std::log2 (sg.freq / 440);
+            o->setProperty ("out_settled_cents", num (sum / cnt - nominal, 1));   // re the in-tune note (holds, steps, scoops)
+        }
+    }
     if (k == "transfer" && n > 8)
     {   // 64 input bins over +-peak; mean output per bin while the input rises and while it falls.
         // The input is re-phased to the output's fundamental first, so linear filtering (phase shift at the test
@@ -1831,7 +2022,8 @@ static std::vector<char> keepMask (const std::vector<Seg>& segs, int64 n, double
         else if (kd.startsWith ("static_step")) keep (g.start, ms (30));   // the step itself; the steady part is the snapshot
         else if (kd.startsWith ("tone") || kd == "transfer" || kd.startsWith ("imd_") || kd == "harm_step" || kd == "sat_ramp") keep (g.start, g.len);   // harmonics over time
         else if (kd == "ess") keep (g.start, g.len + ms (500));   // with its tail
-        else if (kd == "impulse") keep (g.start, g.len);
+        else if (kd.startsWith ("impulse")) keep (g.start, g.len);   // clicks, and clicks over a held tone
+        else if (kd.startsWith ("pitch_")) keep (g.start, g.len);   // pitch correction: all of it
     }
     return k;
 }
@@ -2236,6 +2428,8 @@ static int runJob (Job job)
             if (job.audioMode == 0) t->setProperty ("audio_regions", regions);
             t->setProperty ("input", kind == "sweep" ? "takes/" + name + "_input.flac" : String ("input.flac"));
             t->setProperty ("input_gain_db", num (curInGain, 4));   // the input file was scaled by this to stay clip-safe
+            { double ip = 0, ir = 0; for (int64 i = 0; i < n; ++i) { const double v = st.x[(size_t) i]; ip = std::max (ip, std::abs (v)); ir += v * v; }
+              t->setProperty ("input_peak_dbfs", num (db (ip), 2)); t->setProperty ("input_rms_dbfs", num (db (std::sqrt (ir / std::max<int64> (n, 1))), 2)); }   // absolute level fed to the unit (0.15.0)
             t->setProperty ("split", sp);
             var pv; { const std::lock_guard<std::mutex> lk (mtx); pv = paramsVar (c); }
             t->setProperty ("params", pv);

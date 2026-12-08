@@ -15,6 +15,7 @@
 #include "SmplEqSat.h"
 #include "SmplTune.h"
 #include "SmplFx.h"
+#include "SmplLimit.h"
 
 #include <algorithm>
 #include <array>
@@ -61,6 +62,9 @@ struct Biquad
         set ((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
     }
 
+    void highPass1 (double sr, double f) { const double k = std::tan (kPi * f / sr); set (1, -1, 0, 1 + k, k - 1, 0); }   // 6 dB/oct
+    void lowPass1 (double sr, double f)  { const double k = std::tan (kPi * f / sr); set (k, k, 0, 1 + k, k - 1, 0); }
+
     void bandPass (double sr, double f, double q)
     {
         const double w = 2 * kPi * f / sr, c = std::cos (w), al = std::sin (w) / (2 * q);
@@ -101,12 +105,78 @@ struct PinkGen   // Paul Kellett's refined pink filter
     }
 };
 
-// Ids 8..11 are the second instance of COMP / DE-ESS / EQ / SAT.
+// RES: two cut-only dynamic bells. Each band compares its narrow-band level with the level around it (a ~2-octave band
+// minus the narrow band), corrected so pink noise reads 0 dB; the excess over the threshold is cut, at most Range dB. No lookahead, no latency.
+struct ResBand { double hz = 450, q = 6, thrDb = 3, rangeDb = 0, atkMs = 3.3, relMs = 80; };
+class ResEq
+{
+public:
+    static constexpr int kBands = 2, kMaxCh = 2, kSub = 16;
+    static constexpr double kWideQ = 0.7, kGateDb = -60;
+
+    void prepare (double sampleRate) { sr = sampleRate; pA = std::exp (-1.0 / (0.01 * sr)); reset(); }
+    void reset()
+    {
+        for (auto& b : st) { b.nb.reset(); b.wb.reset(); for (auto& f : b.cut) { f = Biquad(); } b.pn = b.pw = 0; b.gr = 0; b.grSet = 0; b.cnt = 0; b.init = false; }
+    }
+    double reductionDb (int k) const { return st[k].gr; }
+
+    // pink power through a constant-peak band-pass of quality q, up to a constant: integral of |H|^2 / f
+    static double pinkPow (double q)
+    {
+        const double b = 2 - 1 / (q * q), d = std::sqrt (4 - b * b);
+        return (1 / (2 * q * q)) * (2 / d) * (kPi / 2 + std::atan (b / d));
+    }
+
+    inline void process (double* x, int numCh, const ResBand* p)
+    {
+        double m = 0; for (int c = 0; c < numCh; ++c) m += x[c]; m /= numCh;
+        for (int k = 0; k < kBands; ++k)
+        {
+            auto& b = st[k];
+            if (--b.cnt <= 0) { b.cnt = kSub; update (b, p[k]); }
+            const double n = b.nb.run (m), w = b.wb.run (m);
+            b.pn = pA * b.pn + (1 - pA) * n * n; b.pw = pA * b.pw + (1 - pA) * w * w;
+            if (b.grSet > 1e-4) for (int c = 0; c < numCh; ++c) x[c] = b.cut[c].run (x[c]);
+        }
+    }
+
+private:
+    struct St { Biquad nb, wb, cut[kMaxCh]; double pn = 0, pw = 0, gr = 0, grSet = 0, hz = 450, q = 6, pinkCorr = 0; int cnt = 0; bool init = false; };
+    void update (St& b, const ResBand& p)
+    {
+        const double hzT = std::min (std::max (p.hz, 20.0), 0.45 * sr), qT = std::min (std::max (p.q, 0.8), 20.0);
+        const bool first = ! b.init;
+        if (first) { b.hz = hzT; b.q = qT; b.init = true; }
+        const double hz0 = b.hz, q0 = b.q;
+        b.hz *= std::pow (hzT / b.hz, 0.06); b.q += 0.06 * (qT - b.q);   // ~6 ms glide
+        const bool moved = first || std::abs (b.hz / hz0 - 1) > 1e-5 || std::abs (b.q - q0) > 1e-4;
+        if (moved) { b.nb.bandPass (sr, b.hz, b.q); b.wb.bandPass (sr, b.hz, kWideQ); b.pinkCorr = 10 * std::log10 (pinkPow (b.q) / (pinkPow (kWideQ) - pinkPow (b.q))); }
+        const double lw = 10 * std::log10 (b.pw + 1e-20);
+        const double sur = std::max (b.pw - b.pn, 1e-3 * b.pw);   // around the band, without it
+        const double ex = 10 * std::log10 ((b.pn + 1e-20) / (sur + 1e-20)) - b.pinkCorr;
+        const double tgt = lw < kGateDb || p.rangeDb <= 0 ? 0.0 : std::min (std::max (ex - p.thrDb, 0.0), p.rangeDb);
+        const double ms = tgt > b.gr ? p.atkMs : p.relMs;
+        b.gr = tgt + (b.gr - tgt) * std::exp (-kSub / (std::max (0.1, ms) * 1e-3 * sr));
+        if (moved || std::abs (b.gr - b.grSet) > 0.005)
+        {
+            b.grSet = b.gr < 1e-4 ? 0.0 : b.gr;
+            if (b.grSet > 0) for (auto& f : b.cut) f.peak (sr, b.hz, -b.grSet, b.q);
+            else for (auto& f : b.cut) f.reset();
+        }
+    }
+    double sr = 48000, pA = 0.99;
+    St st[kBands];
+};
+
+// Ids 8..11 are the second instance of COMP / DE-ESS / EQ / SAT; 15..18 the effects (stereo only), 19 the second DIMENSION.
 enum Module { kLowCut = 0, kGate = 1, kLevel = 2, kShape = 3, kComp = 4, kDeEss = 5, kEq = 6, kSat = 7,
-              kComp2 = 8, kDeEss2 = 9, kEq2 = 10, kSat2 = 11, kTune = 12, kNumModules = 13 };
-constexpr int baseModule (int id) { return id == kComp2 ? kComp : id == kDeEss2 ? kDeEss : id == kEq2 ? kEq : id == kSat2 ? kSat : id; }
-constexpr int instanceOf (int id) { return id >= kComp2 && id <= kSat2 ? 1 : 0; }
-constexpr int secondOf (int id) { return id == kComp ? kComp2 : id == kDeEss ? kDeEss2 : id == kEq ? kEq2 : id == kSat ? kSat2 : -1; }
+              kComp2 = 8, kDeEss2 = 9, kEq2 = 10, kSat2 = 11, kTune = 12, kRes = 13, kLimit = 14,
+              kStereo = 15, kDim = 16, kDelay = 17, kReverb = 18, kDim2 = 19, kNumModules = 20 };
+constexpr int baseModule (int id) { return id == kComp2 ? kComp : id == kDeEss2 ? kDeEss : id == kEq2 ? kEq : id == kSat2 ? kSat : id == kDim2 ? kDim : id; }
+constexpr int instanceOf (int id) { return (id >= kComp2 && id <= kSat2) || id == kDim2 ? 1 : 0; }
+constexpr int secondOf (int id) { return id == kComp ? kComp2 : id == kDeEss ? kDeEss2 : id == kEq ? kEq2 : id == kSat ? kSat2 : id == kDim ? kDim2 : -1; }
+constexpr bool isFx (int id) { return id >= kStereo && id <= kDim2; }
 
 // Variable-length chain: n module ids in signal order, each id at most once.
 struct Order
@@ -124,7 +194,15 @@ struct Order
     bool operator== (const Order& o) const { if (n != o.n) return false; for (int k = 0; k < n; ++k) if (id[(size_t) k] != o.id[(size_t) k]) return false; return true; }
     bool operator!= (const Order& o) const { return ! (*this == o); }
 };
-constexpr Order kDefaultOrder { kLowCut, kLevel, kShape, kDeEss, kComp, kEq };
+constexpr Order kDefaultOrder { kLowCut, kLevel, kShape, kDeEss, kRes, kComp, kEq };
+
+// FILTER slopes 6/12/18/24/36/48 dB/oct: number of 2nd-order sections (Q .707) and whether a 1st-order one is added
+inline void slopeSections (int idx, int& nb, bool& odd)
+{
+    static constexpr int N[6] = { 0, 1, 1, 2, 3, 4 };
+    static constexpr bool O[6] = { true, false, true, false, false, false };
+    idx = idx < 0 ? 0 : idx > 5 ? 5 : idx; nb = N[idx]; odd = O[idx];
+}
 
 struct Params
 {
@@ -133,11 +211,15 @@ struct Params
     float gateDb = -80;         // <= -80 = off
     int   gateMode = 0;         // 0 Smooth, 1 Hard
     float lowCutHz = 0;         // 0 = off
+    int   lowCutSlope = 3;      // FILTER HP slope index (slopeSections), 3 = 24 dB/oct
+    float hiCutHz = 0;          // FILTER LP, 0 = off
+    int   hiCutSlope = 3;
     Order order = kDefaultOrder;   // module ids in signal order (see Module)
     float deessAmount = 0;        // smart mode, 0..1
     float deessThreshDb = -35;    // manual mode
     int   deessMode = 0;          // 0 Smart (spectral), 1 Smart 2 (fitted wideband), 2 Manual (threshold)
     float eqCutHz = 0;            // EQ CUT high-pass, 0 = off
+    float eqHcutHz = 0;           // EQ HCUT low-pass, 0 = off
     float eqLowDb = 0, eqMidDb = 0, eqHighDb = 0, eqLoHz = 120, eqMidHz = 1500, eqHiHz = 5500;
     int   eqMode = 0;
     float eqAir = 0;              // 0..1 dynamic top-end lift (EQ module)
@@ -149,7 +231,7 @@ struct Params
     int   satOS = 4;              // oversampling 2, 4 or 8
     int   satMode = 0;            // 0 clean (fitted), 1 even, 2 odd, 3 crush, 4 tube (fitted, odd-only), 5 class A (fitted: level stage + bias + tone), 6 model B (same, A-Class Rec)
     float shape = 0;            // 0..1
-    int   tone = 1;             // 0 brown, 1 pink, 2 white, 3 vocal
+    int   tone = 1;             // 0 brown, 1 pink, 2 white, 3 Uni-Vox, 4..12 genres (All Hits .. High)
     float targetDb = -18;
     float shapeSpeedS = 0.4f;
     float shapeBoostDb = 6, shapeCutDb = 6;   // most the shaper may boost / cut a band
@@ -161,7 +243,11 @@ struct Params
     bool  bypass = false;
     bool  matchedBypass = false;  // hear the dry input at the processed loudness (processing keeps running)
     int   delta = 0;              // 0 off, 1 whole plugin (processed - dry), 2 + module id: that module's output - its input
-    float tuneSpeed = 0.75f, tuneHum = 0.2f; int tuneKey = 0, tuneScale = 1; bool tuneOn = true;   // TUNE
+    bool  deltaChain = false;     // module delta: the delta replaces the signal and runs through the rest of the chain and FX
+    float tuneTimeMs = 25.0f, tuneMix = 1.0f, tuneHum = 0.0f; int tuneKey = 0, tuneScale = 1; bool tuneOn = true, tuneFormant = true;   // TUNE
+    int tuneNoteMask = 0xfff; std::array<int, 12> tuneBias {};   // TUNE per note: allowed pitch classes; bias 0 none, 1 up, 2 down
+    std::array<ResBand, 2> res { ResBand { 450 }, ResBand { 3150 } };   // RES bands (rangeDb 0 = band idle)
+    LimitParams limit;            // LIMIT (style Vocal / Clip / Hybrid)
     float stereoWidth = 0;        // FX: STEREO amount 0..1 (0 = off), after the module chain
     smpl::fx::Params fx;          // FX: STEREO Haas, DIMENSION, DELAY, REVERB (after STEREO)
 };
@@ -178,7 +264,7 @@ public:
     // Telemetry for the UI (written on the audio thread, read on the message thread).
     struct Telemetry
     {
-        std::atomic<float> inDb { -120 }, outDb { -120 }, detDb { -120 }, gainDb { 0 }, compGr { 0 }, compGain { 0 }, deessGr { 0 }, compGr2 { 0 }, compGain2 { 0 }, deessGr2 { 0 }, tuneHz { 0 }, tuneCents { 0 }, inPk { -120 }, outPk { -120 };
+        std::atomic<float> inDb { -120 }, outDb { -120 }, detDb { -120 }, gainDb { 0 }, compGr { 0 }, compGain { 0 }, deessGr { 0 }, compGr2 { 0 }, compGain2 { 0 }, deessGr2 { 0 }, resGr1 { 0 }, resGr2 { 0 }, limPk { -120 }, limGr { 0 }, limClip { 0 }, tuneHz { 0 }, tuneCents { 0 }, inPk { -120 }, outPk { -120 };
         std::atomic<bool>  inClip { false }, outClip { false };   // set on a sample >= -0.01 dBFS; the UI clears them
         std::atomic<bool>  gated { false }, shaperOn { false };
         std::atomic<int>   numBands { 0 };
@@ -200,10 +286,12 @@ public:
         cal = -18.0 - measurePink() + kCalFit;
         initShaper();
         for (auto& d : deessI) d.prepare (sr);
+        resEq.prepare (sr);
         for (auto& e : eq3I) e.prepare (sr);
         for (auto& t : satSt) t.sat.prepare (sr);
         prepareComp();
         tuner.prepare (sr);
+        limiter.prepare (sr);
         curLat = latencyFor (order);
         for (auto& d : dryDly) d.assign ((size_t) maxLatency() + 1, 0.0);
         for (int c = 0; c < kMaxCh; ++c) { dPre[c].assign ((size_t) maxLatency() + 1, 0.0); dOut[c].assign ((size_t) maxLatency() + 1, 0.0); padBuf[c].assign ((size_t) maxLatency() + 1, 0.0); }
@@ -211,6 +299,7 @@ public:
         stBuf.assign ((size_t) std::max (1, (int) std::lround (kStereoDelayS * sr)), 0.0);
         fxRack.prepare (sr);
         lcCur = kLcIdle; lcSet = -1; lcActive = false;
+        hcCur = hcIdle(); hcSet = -1; hcActive = false;
         reset();
     }
 
@@ -224,9 +313,11 @@ public:
         for (auto& c : kWet) for (auto& b : c) b.reset();
         for (auto& b : gdet) b.reset();
         for (auto& d : deessI) d.reset();
+        resEq.reset();
         for (auto& e : eq3I) e.reset();
         for (auto& t : satSt) t.clear();
         for (auto& e : eqCut) { for (auto& f : e.f) f.reset(); e.cur = kLcIdle; e.set = -1; e.active = false; }
+        for (auto& e : eqHcut) { for (auto& f : e.f) f.reset(); e.cur = hcIdle(); e.set = -1; e.active = false; }
         for (auto& b : padBuf) std::fill (b.begin(), b.end(), 0.0);
         for (auto& d : dryDly) std::fill (d.begin(), d.end(), 0.0);
         tuner.reset();
@@ -275,7 +366,8 @@ public:
 
         if (! validOrder (p.order)) return;
         if (! orderInit) { order = p.order; orderInit = true; curLat = latencyFor (order); }
-        tuner.setParams (p.tuneSpeed, p.tuneKey, p.tuneScale, p.tuneHum, ! p.tuneOn);
+        tuner.setParams (p.tuneTimeMs, p.tuneKey, p.tuneScale, p.tuneHum, p.tuneMix, ! p.tuneOn, p.tuneFormant);
+        tuner.setNotes (p.tuneNoteMask, p.tuneBias);
 
         const bool shOn = p.shape > 0;
         const Params* PI[2] = { &p, p2 ? p2 : &p };
@@ -295,8 +387,9 @@ public:
         while (done < n)
         {
             const int len = std::min (kSub, n - done);
-            updateLowCut (p.lowCutHz, len);
-            for (int i = 0; i < 2; ++i) updateEqCut (i, PI[i]->eqCutHz, len);
+            updateLowCut (p.lowCutHz, p.lowCutSlope, len);
+            updateHiCut (p.hiCutHz, p.hiCutSlope, len);
+            for (int i = 0; i < 2; ++i) { updateEqCut (i, PI[i]->eqCutHz, len); updateEqHcut (i, PI[i]->eqHcutHz, len); }
             for (int s = done; s < done + len; ++s)
             {
                 // order changes: fade out, swap, fade back in
@@ -314,44 +407,41 @@ public:
                 const int dm = p.delta >= 2 ? p.delta - 2 : -1;
                 double before[kMaxCh] {}, dk[kMaxCh] {};
                 int latUpTo = 0, latAt = 0;
-                for (int id : order)
+                int tail = order.size(); while (tail > 0 && isFx (order[(size_t) tail - 1])) --tail;   // trailing effects
+                auto pad = [&] { for (int c = 0; c < numCh; ++c) x[c] = ring (padBuf[c], x[c], latency() - latUpTo); };
+                for (int k = 0; k < order.size(); ++k)
                 {
+                    const int id = order[(size_t) k];
+                    if (k == tail) pad();   // pad to the fixed latency, so adding / removing modules never changes it
                     if (id == dm) for (int c = 0; c < numCh; ++c) before[c] = x[c];
                     const int inst = instanceOf (id);
                     const Params& q = *PI[inst];
                     useInst (inst);
                     switch (baseModule (id))
                     {
-                        case kLowCut: for (int c = 0; c < numCh; ++c) x[c] = lowCut (c, x[c]); break;
+                        case kLowCut: for (int c = 0; c < numCh; ++c) x[c] = hiCut (c, lowCut (c, x[c])); break;
                         case kGate:   gateModule (x, numCh, p); break;
                         case kLevel:  levelModule (x, numCh, p); break;
                         case kShape:  if (shOn) shapeModule (x, numCh, ea); break;
-                        case kEq:     runEqCut (inst, x, numCh); EQ->process (x, numCh, q.eqLowDb, q.eqMidDb, q.eqHighDb, q.eqLoHz, q.eqMidHz, q.eqHiHz, q.eqMode, q.eqAir, q.airMode); break;
+                        case kEq:     runEqCut (inst, x, numCh); runEqHcut (inst, x, numCh); EQ->process (x, numCh, q.eqLowDb, q.eqMidDb, q.eqHighDb, q.eqLoHz, q.eqMidHz, q.eqHiHz, q.eqMode, q.eqAir, q.airMode); break;
                         case kSat:    satModule (x, numCh, q); break;
                         case kDeEss:  DS->process (x, numCh, q.deessAmount, q.deessThreshDb, q.deessMode); break;
                         case kComp:   compModule (x, numCh, q, compOnI[inst]); break;
                         case kTune:   tuner.process (x, numCh); break;
+                        case kRes:    resEq.process (x, numCh, p.res.data()); break;
+                        case kLimit:  limiter.process (x, numCh, p.limit); break;
+                        case kStereo: case kDim: case kDelay: case kReverb: if (numCh == 2) fxModule (id, x, p, q, stA); break;
                         default: break;
                     }
                     latUpTo += moduleLatency (id);
                     if (id == dm)
                     {
                         for (int c = 0; c < numCh; ++c) dk[c] = x[c] - ring (dPre[c], before[c], moduleLatency (id));
-                        latAt = latUpTo;
+                        latAt = k >= tail ? latency() : latUpTo;   // a trailing effect runs after the pad
+                        if (p.deltaChain) for (int c = 0; c < numCh; ++c) x[c] = dk[c];   // the rest of the chain processes the delta
                     }
                 }
-                // pad to the fixed latency, so adding / removing modules never changes it
-                for (int c = 0; c < numCh; ++c) x[c] = ring (padBuf[c], x[c], latency() - latUpTo);
-                // FX: STEREO (measured width): the mid, delayed 8.6 ms, is added to L and taken from R.
-                // Mid is untouched, so it folds back to mono exactly.
-                if (numCh == 2 && ! stBuf.empty())
-                {
-                    stW += (p.stereoWidth - stW) * stA;
-                    const double m = 0.5 * (x[0] + x[1]), d = stBuf[(size_t) stPos];
-                    stBuf[(size_t) stPos] = m; stPos = (stPos + 1) % (int) stBuf.size();
-                    if (stW > 1e-6) { const double sd = stW * d; x[0] += sd; x[1] -= sd; }
-                    fxRack.process (x, p.fx);
-                }
+                if (tail == order.size()) pad();
                 if (p.delta == 1)       for (int c = 0; c < numCh; ++c) dk[c] = x[c] - dry[c] * inG;          // everything SMPL VOX changes
                 else if (dm >= 0)       for (int c = 0; c < numCh; ++c) dk[c] = ring (dOut[c], dk[c], latency() - latAt, true);   // align to full latency
                 dPos = (dPos + 1) % (int) dPre[0].size();
@@ -377,7 +467,7 @@ public:
                 for (int c = 0; c < numCh; ++c)
                 {
                     double v = mb > 0 ? x[c] * (1 - mb) + dry[c] * mg * mb : x[c];
-                    if (p.delta > 0) v = dk[c] * outG * fade;
+                    if (p.delta == 1 || (dm >= 0 && ! p.deltaChain)) v = dk[c] * outG * fade;
                     mOut += v * v; aOut = std::max (aOut, std::abs (v));
                     ch[c][s] = (float) v;
                 }
@@ -428,10 +518,10 @@ public:
     // fixed: room for two of each latent module (de-ess, sat, comp); unused room is padded at the end of the chain
     int baseLatency() const { return 2 * (deessI[0].latency() + Saturator::kLatency + compLA); }
     // TUNE's latency counts only while TUNE is in the chain
-    int latencyFor (const Order& o) const { return baseLatency() + (o.has (kTune) ? tuner.latency() : 0); }
-    int maxLatency() const { return baseLatency() + tuner.latency(); }
+    int latencyFor (const Order& o) const { return baseLatency() + (o.has (kTune) ? tuner.latency() : 0) + (o.has (kLimit) ? Limiter::kLatency : 0); }
+    int maxLatency() const { return baseLatency() + tuner.latency() + Limiter::kLatency; }
     int latency() const { return curLat; }
-    int moduleLatency (int id) const { const int b = baseModule (id); return b == kDeEss ? deessI[0].latency() : b == kSat ? Saturator::kLatency : b == kComp ? compLA : b == kTune ? tuner.latency() : 0; }
+    int moduleLatency (int id) const { const int b = baseModule (id); return b == kDeEss ? deessI[0].latency() : b == kSat ? Saturator::kLatency : b == kComp ? compLA : b == kTune ? tuner.latency() : b == kLimit ? Limiter::kLatency : 0; }
 
 private:
     static constexpr int kSub = 32;
@@ -443,6 +533,8 @@ private:
     DeEsser deessI[2]; DeEsser* DS = &deessI[0];
     Eq3 eq3I[2]; Eq3* EQ = &eq3I[0];
     Tuner tuner;
+    ResEq resEq;
+    Limiter limiter;
     int curLat = 0;
     std::vector<double> dryDly[kMaxCh];   // delays the dry/bypass path by the de-esser latency
     int dryPos = 0;
@@ -581,10 +673,12 @@ private:
     inline void peakIn (double a, double rel)  { inPk = std::max (a, inPk * rel);  if (a >= 0.999) clipIn = true; }
     inline void peakOut (double a, double rel) { outPk = std::max (a, outPk * rel); if (a >= 0.999) clipOut = true; }
 
-    // low cut: 24 dB/oct (two 2nd-order sections) per channel
-    Biquad lc[kMaxCh][2];
+    // FILTER: high-pass (lc) and low-pass (hc), per channel up to four 2nd-order sections [0..3] plus a 1st-order one [4]
+    Biquad lc[kMaxCh][5], hc[kMaxCh][5];
     double lcCur = kLcIdle, lcSet = -1;   // smoothed cutoff (Hz) and the value the coefficients were last set for
-    bool lcActive = false;
+    double hcCur = 22000, hcSet = -1;
+    bool lcActive = false, hcActive = false, lcOdd = false, hcOdd = false;
+    int lcNb = 2, hcNb = 2;
 
     // tone shaper
     int nb = 0;
@@ -597,15 +691,30 @@ private:
     double learnT = 0;
     static constexpr double kShapeFloorDb = -55.0;   // shaper ignores signal below this detector level
     bool shapeListening() const { return ! gateClosed && shL > kShapeFloorDb; }
-    double ref[4][kMaxBands] {};
+    double ref[13][kMaxBands] {};   // kNumTargets
 
-    // VOCAL target: change applied to pink noise per shaper band, median across smart-EQ vocal targets
-    // (analysis/analyze_vocal_targets.py, vocal_target_summary.py: per-plugin median, then median across plugins).
-    static double vocalTargetDb (double hz)
+    // Measured targets (index 3..12): offset from pink per shaper band, renormalised to shares.
+    //   4..12 genres: median change the reference applies to 10 vocal stems at Amount 100 %, full edge / boost / cut range
+    //   3 Uni-Vox: median across plugins (Nectar5, SmartEQ, magic.CURVE = median of the 9 genre curves; old magic.CURVE captures dropped).  v4 (4 Dec 2026, shapetarget/univox_v4.py); v3 used noise captures:
+    //     -1.6 -2.2 0.7 2.2 2.0 2.7 2.5 0.8.  Was "Vocal": -2.0 -1.0 0.4 1.0 1.1 0.2 0.1 -1.3
+    static constexpr int kNumTargets = 13;
+    static double targetOffsetDb (int t, double hz)
     {
         static constexpr double f[] = { 125, 250, 500, 1000, 2000, 4000, 8000, 12000 };
-        static constexpr double d[] = { -2.0, -1.0, 0.4, 1.0, 1.1, 0.2, 0.1, -1.3 };   // v2 (30 Nov 2026): Neutron dropped, magic.CURVE vocal-stem capture added; was -4.8 -0.9 3.1 2.7 1.5 -0.4 -2.9 -4.8
-        for (int i = 0; i < 8; ++i) if (std::abs (hz - f[i]) < 1) return d[i];
+        static constexpr double d[kNumTargets - 3][8] = {
+            {  -1.9,  -2.2,  -2.2,   0.2,   1.4,   2.4,   2.2,   1.9 },   // Uni-Vox
+            {  -3.8,  -2.7,  -2.8,   0.3,   1.7,   3.3,   4.7,   4.7 },   // All Hits
+            {  -1.6,  -1.9,  -2.6,   0.1,   1.9,   2.4,   2.7,   2.5 },   // Country
+            {  -5.0,  -3.3,  -3.1,   0.6,   2.0,   4.2,   5.4,   5.6 },   // Electronic
+            {  -4.9,  -2.4,  -2.2,   0.7,   1.8,   2.8,   4.4,   4.3 },   // Latin
+            {  -2.6,  -2.8,  -2.7,  -0.1,   1.5,   3.6,   4.9,   4.9 },   // Hip-Hop
+            {  -5.4,  -2.9,  -2.9,   0.9,   2.0,   3.9,   5.2,   5.3 },   // Pop
+            {  -2.1,  -1.5,  -2.0,  -0.1,   0.8,   2.2,   3.9,   4.1 },   // Low
+            {  -5.2,  -1.9,  -2.3,   0.6,   1.4,   2.9,   4.5,   4.6 },   // Mid
+            {  -7.4,  -3.3,  -2.7,   1.6,   2.4,   4.1,   4.9,   4.8 },   // High
+        };
+        if (t < 3 || t >= kNumTargets) return 0;
+        for (int i = 0; i < 8; ++i) if (std::abs (hz - f[i]) < 1) return d[t - 3][i];
         return 0;
     }
 
@@ -619,17 +728,23 @@ private:
     //              bigger drops; a second 39 ms release stage gives the reference's soft start
     //   output:    max(fast, slow), 0.46 ms attack (eases down before the peak), 5.5 ms release smoothing
     static constexpr int kTpHalf = 10;   // true-peak interpolator: +-10 input samples (Kaiser-windowed sinc)
-    static constexpr double kCompLookaheadS = 64.0 / 48000.0, kCompAttackS = 0.0004586,
-                            kCompHoldS = 0.003369, kCompFastRelS = 0.0001, kCompChargeS = 0.2068, kCompSlowRelS = 0.7098, kCompSlowRelExp = -0.4758,
-                            kCompGapK = 0.3457, kCompGapExp = 0.6068, kCompSlow2S = 0.03853, kCompSmoothS = 0.005502, kCompTrimDb = -0.2198;
+    // Classic comp: design Q, joint GPU fit (fitclassic/fit_designs12.py, gpu_sim_v14) over five RVox captures incl. release and probe tests, 2026-12-05.
+    // Release speed follows how deep the instant peak level sits in compression (fast below the knee, slow near the ceiling);
+    // the slow path's big-drop speed-up starts only after the level has stayed down for a moment.
+    static constexpr double kCompLookaheadS = 64.0 / 48000.0, kCompAttackS = 0.0001274,
+                            kCompHoldS = 0.0002059, kCompHoldSlowS = 0.0027622, kCompFastRelS = 0.00001, kCompChargeS = 0.1886024, kCompSlowRelS = 12.0746674, kCompSlowRelExp = -0.3859546,
+                            kCompGapK = 19.8246241, kCompGapExp = 0.0011441, kCompSlow2S = 0.0012937, kCompSmoothS = 0.0043292, kCompTrimDb = -0.1410944,
+                            kCompFastOffDb = -0.1656573, kCompSpeedDelayS = 0.0025127, kCompSpeedGapDb = 0.5205074, kCompRelK = 2.3446101, kCompRelExp = 2.5251785;
     int compLA = 0;
     struct CompSt
     {
         double cEf = 0, cEs = -120, cEs2 = -120, cE2 = -120, cGr = 0, cNet = 0;
-        int cHold = 0, lastCompChar = 0, cDPos = 0, cTpPos = 0;
+        double cEh = 0;   // slow-path peak (own hold)
+        double cCnt = 0;  // 0..1: how long the level has stayed below the slow envelope
+        int cHold = 0, cHoldS = 0, lastCompChar = 0, cDPos = 0, cTpPos = 0;
         std::array<std::vector<double>, kMaxCh> cDly;
         std::array<std::array<double, 2 * kTpHalf>, kMaxCh> cTp {};
-        void clearEnv() { cEf = 0; cEs = cEs2 = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; }
+        void clearEnv() { cEf = cEh = 0; cEs = cEs2 = cE2 = -120; cHold = cHoldS = 0; cGr = 0; cNet = 0; cCnt = 0; }
         void clear() { clearEnv(); for (auto& d : cDly) std::fill (d.begin(), d.end(), 0.0); for (auto& c : cTp) c.fill (0); cDPos = cTpPos = 0; }
     };
     CompSt compSt[2]; CompSt* C = &compSt[0];
@@ -729,6 +844,23 @@ private:
         }
     }
     inline void runEqCut (int i, double* x, int numCh) { if (eqCut[i].active) for (int c = 0; c < numCh; ++c) x[c] = eqCut[i].f[c].run (x[c]); }
+    // EQ HCUT: 12 dB/oct low-pass, glides the same way (off = 0.45 x sr, max 22 kHz, then bypassed)
+    CutSt eqHcut[2];
+    double hcIdle() const { return std::min (22000.0, 0.45 * sr); }
+    void updateEqHcut (int i, float hz, int n)
+    {
+        auto& e = eqHcut[i];
+        const double idle = hcIdle(), target = hz > 0 ? std::min ((double) hz, idle) : idle;
+        if (! e.active) { if (hz > 0) for (auto& b : e.f) b.reset(); e.cur = idle; }   // also covers a reset before the sample rate was known
+        e.cur = std::exp (std::log (e.cur) + (std::log (target) - std::log (e.cur)) * (1 - std::exp (-n / (0.03 * sr))));
+        e.active = hz > 0 || e.cur < idle * 0.95;
+        if (e.active && std::abs (e.cur - e.set) > e.cur * 0.002)
+        {
+            e.set = e.cur; Biquad h; h.lowPass (sr, e.cur, .7071);
+            for (auto& b : e.f) { b.b0 = h.b0; b.b1 = h.b1; b.b2 = h.b2; b.a1 = h.a1; b.a2 = h.a2; }
+        }
+    }
+    inline void runEqHcut (int i, double* x, int numCh) { if (eqHcut[i].active) for (int c = 0; c < numCh; ++c) x[c] = eqHcut[i].f[c].run (x[c]); }
     void enterChain (const Order& from, const Order& to)   // modules that join the chain start from a clean state
     {
         for (int id : to)
@@ -738,8 +870,37 @@ private:
             if (b == kComp) compSt[i].clear();
             else if (b == kSat) satSt[i].clear();
             else if (b == kDeEss) deessI[i].reset();
-            else if (b == kEq) { eq3I[i].reset(); for (auto& f : eqCut[i].f) f.reset(); }
+            else if (b == kEq) { eq3I[i].reset(); for (auto& f : eqCut[i].f) f.reset(); for (auto& f : eqHcut[i].f) f.reset(); }
             else if (b == kTune) tuner.reset();   // its buffer still holds audio from when it left
+            else if (b == kRes) resEq.reset();
+            else if (b == kLimit) limiter.reset();
+            else if (b == kStereo) { std::fill (stBuf.begin(), stBuf.end(), 0.0); stPos = 0; stW = 0; fxRack.resetStereo(); }
+            else if (b == kDim) fxRack.resetDim (i);
+            else if (b == kDelay) fxRack.resetDelay();
+            else if (b == kReverb) fxRack.resetReverb();
+        }
+    }
+
+    // effects (stereo only). STEREO width (measured): the mid, delayed 8.6 ms, is added to L and taken from R;
+    // mid is untouched, so it folds back to mono exactly. Then Haas. The STEREO amount and the other effects use the
+    // first instance's params; DIMENSION 2 uses the second's (q).
+    inline void fxModule (int id, double* x, const Params& p, const Params& q, double stA)
+    {
+        switch (baseModule (id))
+        {
+            case kStereo:
+                if (! stBuf.empty())
+                {
+                    stW += (p.stereoWidth - stW) * stA;
+                    const double m = 0.5 * (x[0] + x[1]), d = stBuf[(size_t) stPos];
+                    stBuf[(size_t) stPos] = m; stPos = (stPos + 1) % (int) stBuf.size();
+                    if (stW > 1e-6) { const double sd = stW * d; x[0] += sd; x[1] -= sd; }
+                }
+                fxRack.stereo (x, p.fx); break;
+            case kDim:    fxRack.dimension (instanceOf (id), x, q.fx); break;
+            case kDelay:  fxRack.delay (x, p.fx); break;
+            case kReverb: fxRack.reverb (x, p.fx); break;
+            default: break;
         }
     }
 
@@ -791,8 +952,22 @@ private:
     // ratio 3, threshold stepped, gain envelopes averaged at matched programme gain.
     // 1B = fast attack, mid release (about 1 ms / 130 ms); 2B = mid attack, mid release (about 12 ms / 185 ms).
     static constexpr FitChar k1B { 0.000112492, 0.0001, 0.000940557, 0.0385577, 2.86091, 0.727298, 0.00453784, 0.00478105, 0.0658136, 3.36148, 26.4347, 21.0, 36.2 };
-    // XV: fitted to a one-knob vocal compressor (XVOX), Amount stepped 0..100% (input drive, 0.36 dB per %); 1.4 dB RMS fit.
-    static constexpr FitChar kXV { 2.63637e-05, 0.0001, 2.83983e-05, 1.19081, -2.49515, 0.111375, 0.150292, 8.48608e-05, 0.000169889, 4.38337, 9.40514, 14.8, 47.1 };
+    // XV: fitted to a one-knob vocal compressor (XVOX), Amount stepped 11..100% (0% is bypass there), drive axis from its measured
+    // 101-step knob law (gain averaged over a tone/pink staircase), plugin-as-run (no hold). Shape fitted level-free (0.41 dB RMS);
+    // its own output level vs drive (kXVLevel) taken from the 101-step knob capture; 0.77 dB RMS with level (1.25 in 1.1.19).
+    static constexpr FitChar kXV { 3.83806e-07, 0.0001, 2.09216e-05, 2.11467, -0.964516, 3.47255, 0.000883109, 0.000120428, 0.000174601, 6.75541, 33.1407, 5.98523, 58.4997 };
+    // XV output level (dB) at drive (dB), Amount 5..100 % in 5 % steps, 0 at drive 0; used when auto gain is off.
+    static constexpr double kXVDrive[] { 0.00, 1.96, 5.30, 8.72, 12.03, 15.15, 18.05, 20.76, 23.32, 25.79, 28.18, 30.58, 33.02, 35.54, 38.18, 40.94, 43.92, 47.10, 50.58, 54.34, 58.50 };
+    static constexpr double kXVLevel[] { 0.00, 0.04, 1.54, 3.31, 5.18, 7.10, 9.06, 11.04, 13.04, 15.10, 17.22, 19.44, 21.79, 24.32, 27.05, 30.01, 33.28, 36.84, 40.82, 45.20, 50.10 };
+    static double xvLevel (double D)
+    {
+        constexpr int n = (int) std::size (kXVDrive);
+        if (D <= kXVDrive[0]) return kXVLevel[0];
+        for (int i = 1; i < n; ++i)
+            if (D <= kXVDrive[i])
+                return kXVLevel[i - 1] + (kXVLevel[i] - kXVLevel[i - 1]) * (D - kXVDrive[i - 1]) / (kXVDrive[i] - kXVDrive[i - 1]);
+        return kXVLevel[n - 1];
+    }
     static constexpr FitChar k2B { 0.0037897, 0.0001, 0.00209925, 0.181908, 0.658202, 0.381875, 0.224847, 0.0044459, 0.02189, 3.67901, 32.6373, 13.2, 33.5 };
     static double grFitted (double overDb, const FitChar& k)   // soft-knee gain reduction (dB, >= 0) for the detector level above threshold
     {
@@ -818,6 +993,7 @@ private:
         C->cGr = grFitted (C->cE2 + D, k);
         double net = -C->cGr;
         if (p.compAutoGain) net += grFitted (kAutoRefPeakDb + D, k);   // same fixed loudness compensation as the Classic curve
+        else if (&k == &kXV) net += xvLevel (D);
         C->cNet = net;
         return std::pow (10.0, net / 20);
     }
@@ -828,16 +1004,23 @@ private:
         if (pk >= C->cEf) { C->cEf = pk; C->cHold = (int) (kCompHoldS * sr); }
         else if (C->cHold > 0) --C->cHold;
         else C->cEf *= std::exp (-1.0 / (kCompFastRelS * sr));
-        const double fd = 20 * std::log10 (C->cEf + 1e-9);
-        if (fd > C->cEs) C->cEs += (fd - C->cEs) / (kCompChargeS * sr);
+        if (pk >= C->cEh) { C->cEh = pk; C->cHoldS = (int) (kCompHoldSlowS * sr); }
+        else if (C->cHoldS > 0) --C->cHoldS;
+        else C->cEh *= std::exp (-1.0 / (kCompFastRelS * sr));
+        const double fd = 20 * std::log10 (C->cEf + 1e-9) - kCompFastOffDb, hd = 20 * std::log10 (C->cEh + 1e-9);
+        if (hd > C->cEs) { C->cEs += (hd - C->cEs) / (kCompChargeS * sr); C->cCnt = 0; }
         else
         {
-            const double gap = (C->cEs - fd) / 20;   // bigger drops release faster
-            C->cEs += (fd - C->cEs) / (kCompSlowRelS * std::pow (std::max (D, 1.0) / 18.0, kCompSlowRelExp) * sr) * (1 + kCompGapK * std::pow (gap, kCompGapExp));
+            const double gap = (C->cEs - hd) / 20;   // drops release faster, once the level has stayed down for a moment
+            C->cCnt = hd > C->cEs - kCompSpeedGapDb ? 0.0 : std::min (1.0, C->cCnt + 1.0 / std::max (1.0, kCompSpeedDelayS * sr));
+            C->cEs += (hd - C->cEs) / (kCompSlowRelS * std::pow (std::max (D, 1.0) / 18.0, kCompSlowRelExp) * sr) * (1 + kCompGapK * std::pow (gap, kCompGapExp) * C->cCnt);
         }
         C->cEs2 = C->cEs > C->cEs2 ? C->cEs : C->cEs2 + (C->cEs - C->cEs2) * std::min (1.0, 1.0 / (kCompSlow2S * sr));
         const double m = std::max (fd, C->cEs2);
-        C->cE2 = m > C->cE2 ? C->cE2 + (m - C->cE2) * (1 - std::exp (-1.0 / (kCompAttackS * sr))) : C->cE2 + (m - C->cE2) / (kCompSmoothS * sr);
+        // release: quick while the instant peak sits below the knee, slower the deeper it sits in compression
+        const double q = (std::pow (10.0, D / 20) - 1) * std::pow (10.0, fd / 20);
+        C->cE2 = m > C->cE2 ? C->cE2 + (m - C->cE2) * (1 - std::exp (-1.0 / (kCompAttackS * sr)))
+                            : C->cE2 + (m - C->cE2) / (kCompSmoothS * sr * (1 + kCompRelK * std::pow (q, kCompRelExp)));
         const double gain = compGainDb (C->cE2, D);
         C->cGr = D - gain;
         double net = gain + kCompTrimDb * std::min (1.0, D / 2);   // the reference's small output trim, faded in from 0
@@ -852,6 +1035,8 @@ private:
         tele.compGain = (float) compSt[0].cNet; tele.compGain2 = (float) compSt[1].cNet;
         tele.tuneHz = (float) (order.has (kTune) ? tuner.detectedHz() : 0.0); tele.tuneCents = (float) tuner.correctionCents();
         tele.deessGr = (float) deessI[0].reductionDb(); tele.deessGr2 = (float) deessI[1].reductionDb();
+        tele.resGr1 = (float) resEq.reductionDb (0); tele.resGr2 = (float) resEq.reductionDb (1);
+        tele.limPk = (float) limiter.peakDb(); tele.limGr = (float) limiter.limGrDb(); tele.limClip = (float) limiter.clipGrDb();
         tele.inDb = (float) (10 * std::log10 (inMs + 1e-12));
         tele.outDb = (float) (10 * std::log10 (outMs + 1e-12));
         tele.inPk = (float) (20 * std::log10 (inPk + 1e-9)); tele.outPk = (float) (20 * std::log10 (outPk + 1e-9));
@@ -866,8 +1051,45 @@ private:
 
     // Smooth the cutoff (~30 ms, in log frequency) and update coefficients without resetting filter state,
     // so turning the knob doesn't click or zipper.
-    void updateLowCut (float hz, int n)
+    static void setSlope (Biquad (&f)[kMaxCh][5], int idx, int& nb, bool& odd, double& set)
     {
+        int n2; bool o; slopeSections (idx, n2, o);
+        if (n2 == nb && o == odd) return;
+        for (auto& c : f) { for (int k = nb; k < n2; ++k) c[k].reset(); if (o && ! odd) c[4].reset(); }   // sections joining start clean
+        nb = n2; odd = o; set = -1;
+    }
+    static void copyCoefs (Biquad (&f)[kMaxCh][5], const Biquad& h, const Biquad& h1)
+    {
+        for (auto& c : f)
+        {
+            for (int k = 0; k < 4; ++k) { c[k].b0 = h.b0; c[k].b1 = h.b1; c[k].b2 = h.b2; c[k].a1 = h.a1; c[k].a2 = h.a2; }
+            c[4].b0 = h1.b0; c[4].b1 = h1.b1; c[4].b2 = h1.b2; c[4].a1 = h1.a1; c[4].a2 = h1.a2;
+        }
+    }
+    void updateHiCut (float hz, int slope, int n)
+    {
+        setSlope (hc, slope, hcNb, hcOdd, hcSet);
+        const double idle = hcIdle(), target = hz > 0 ? std::min ((double) hz, idle) : idle;
+        if (! hcActive) { if (hz > 0) for (auto& c : hc) for (auto& b : c) b.reset(); hcCur = idle; }
+        hcCur = std::exp (std::log (hcCur) + (std::log (target) - std::log (hcCur)) * (1 - std::exp (-n / (0.03 * sr))));
+        hcActive = hz > 0 || hcCur < idle * 0.95;
+        if (hcActive && std::abs (hcCur - hcSet) > hcCur * 0.002)
+        {
+            hcSet = hcCur; Biquad h, h1; h.lowPass (sr, hcCur, .707); h1.lowPass1 (sr, hcCur);
+            copyCoefs (hc, h, h1);
+        }
+    }
+    inline double hiCut (int c, double x)
+    {
+        if (! hcActive) return x;
+        if (hcOdd) x = hc[c][4].run (x);
+        for (int k = 0; k < hcNb; ++k) x = hc[c][k].run (x);
+        return x;
+    }
+
+    void updateLowCut (float hz, int slope, int n)
+    {
+        setSlope (lc, slope, lcNb, lcOdd, lcSet);
         const double target = hz > 0 ? (double) hz : kLcIdle;
         if (! lcActive && hz > 0) { for (auto& c : lc) for (auto& b : c) b.reset(); lcCur = kLcIdle; }
         const double k = 1 - std::exp (-n / (0.03 * sr));
@@ -876,15 +1098,17 @@ private:
         if (lcActive && std::abs (lcCur - lcSet) > lcCur * 0.002)
         {
             lcSet = lcCur;
-            Biquad h; h.highPass (sr, lcCur, .707);
-            for (auto& c : lc) for (auto& b : c) { b.b0 = h.b0; b.b1 = h.b1; b.b2 = h.b2; b.a1 = h.a1; b.a2 = h.a2; }
+            Biquad h, h1; h.highPass (sr, lcCur, .707); h1.highPass1 (sr, lcCur);
+            copyCoefs (lc, h, h1);
         }
     }
 
     inline double lowCut (int c, double x)
     {
         if (! lcActive) return x;
-        return lc[c][1].run (lc[c][0].run (x));
+        if (lcOdd) x = lc[c][4].run (x);
+        for (int k = 0; k < lcNb; ++k) x = lc[c][k].run (x);
+        return x;
     }
 
     double measurePink()
@@ -948,10 +1172,13 @@ private:
             }
             shares (e, nb, ref[t]);
         }
-        // vocal = pink reference + the measured vocal-target curve, renormalised to shares
-        double t = 0;
-        for (int b = 0; b < nb; ++b) { ref[3][b] = ref[1][b] + vocalTargetDb (fb[b]); t += std::pow (10.0, ref[3][b] / 10); }
-        for (int b = 0; b < nb; ++b) ref[3][b] -= 10 * std::log10 (t);
+        // measured targets = pink reference + their curve, renormalised to shares
+        for (int k = 3; k < kNumTargets; ++k)
+        {
+            double t = 0;
+            for (int b = 0; b < nb; ++b) { ref[k][b] = ref[1][b] + targetOffsetDb (k, fb[b]); t += std::pow (10.0, ref[k][b] / 10); }
+            for (int b = 0; b < nb; ++b) ref[k][b] -= 10 * std::log10 (t);
+        }
     }
 
     void updateShaper (const Params& p, int n)
@@ -972,7 +1199,7 @@ private:
         double cur[kMaxBands];
         shares (p.shapeDynamic || ! haveLong ? E : EL, nb, cur);
 
-        const double* rf = ref[std::clamp (p.tone, 0, 3)];
+        const double* rf = ref[std::clamp (p.tone, 0, kNumTargets - 1)];
 
         double tg[kMaxBands];
         bool active[kMaxBands];

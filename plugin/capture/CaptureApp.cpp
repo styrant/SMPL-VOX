@@ -369,30 +369,32 @@ public:
         styleLabel (title, 20, col::ink, true); title.setText ("What are you capturing?", dontSendNotification);
         styleLabel (sub, 13, col::dim); sub.setText ("This picks the test signals and which controls you'll be asked about.", dontSendNotification);
         addAndMakeVisible (title); addAndMakeVisible (sub);
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < kCards; ++i)
         {
             addAndMakeVisible (cards[i]);
-            cards[i].onClick = [this, i] { st.type = i + 1; for (int k = 0; k < 6; ++k) { cards[k].selected = k == i; cards[k].repaint(); } if (st.changed) st.changed(); };
+            cards[i].onClick = [this, i] { st.type = i + 1; for (int k = 0; k < kCards; ++k) { cards[k].selected = k == i; cards[k].repaint(); } if (st.changed) st.changed(); };
         }
     }
-    void select (int type) { for (int k = 0; k < 6; ++k) { cards[k].selected = k == type - 1; cards[k].repaint(); } }
+    void select (int type) { for (int k = 0; k < kCards; ++k) { cards[k].selected = k == type - 1; cards[k].repaint(); } }
     void resized() override
     {
         auto r = getLocalBounds();
         title.setBounds (r.removeFromTop (30)); sub.setBounds (r.removeFromTop (24)); r.removeFromTop (16);
-        const int ch = jmin (110, (r.getHeight() - 5 * 10) / 6);
+        const int ch = jmin (110, (r.getHeight() - (kCards - 1) * 10) / kCards);
         for (auto& c : cards) { c.setBounds (r.removeFromTop (ch)); r.removeFromTop (10); }
     }
 private:
     State& st;
     Label title, sub;
-    TypeCard cards[6] {
+    static constexpr int kCards = 7;
+    TypeCard cards[kCards] {
         { "1   Compression / dynamics", "Static curve (output against input level), attack and release from level steps, the detector at 100 Hz and 5 kHz, program-dependent release from noise bursts, transients." },
         { "2   Saturation / tone", "Harmonics 2-10, THD and even/odd balance at four frequencies and seven levels, aliasing from high tones, frequency response by level, two-tone intermodulation, tone shift on noise." },
         { "3   Other", "EQ, filters or anything else: level staircase, tones, sweeps at two levels, pink noise, a level step, a two-tone test and transients." },
         { "4   Target (smart / matching EQ)", "Long brown, pink and white noise (16 s each) plus your vocals: where the plug-in steers each one after it settles is its tonal target. Use several plug-ins and the Consensus step." },
         { "5   De-esser", "Sibilance-like noise at 3, 4.5, 6, 8 and 10 kHz (steady and bursts, three levels), tones and a sweep it should leave alone, cut measured per band. Add vocals with real 's' sounds." },
-        { "6   Stereo / modulation / space", "Width, chorus, flanger, delay, reverb. Mono in, stereo out, full audio kept: mid/side levels, L-R correlation, side delay, impulse responses per channel (echo times, decay), delay modulation depth and rate from long tones." } };
+        { "6   Stereo / modulation / space", "Width, chorus, flanger, delay, reverb. Mono in, stereo out, full audio kept: mid/side levels, L-R correlation, side delay, impulse responses per channel (echo times, decay), delay modulation depth and rate from long tones." },
+        { "7   Pitch correction", "Voice-like notes at a known pitch: held notes -40 to +40 c (in and out of C major), legato steps, glides, vibrato, scoops, drift, breathy notes, consonants. Capture Chromatic, then Major in C." } };
 };
 
 // ======================================================================= step 3: controls
