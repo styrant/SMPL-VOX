@@ -4,7 +4,7 @@ project(SMPL_VOX VERSION 1.0.2)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# JUCE 9.0.6. Pass -DJUCE_DIR=/path/to/JUCE to use a local checkout; otherwise it is fetched.
+# JUCE 9.0.7. Pass -DJUCE_DIR=/path/to/JUCE to use a local checkout; otherwise it is fetched.
 set(JUCE_DIR "" CACHE PATH "Path to a local JUCE checkout")
 if(JUCE_DIR)
     add_subdirectory(${JUCE_DIR} ${CMAKE_BINARY_DIR}/JUCE)
@@ -12,7 +12,7 @@ else()
     include(FetchContent)
     FetchContent_Declare(JUCE
         GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-        GIT_TAG 9.0.6
+        GIT_TAG 9.0.7
         GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(JUCE)
 endif()
