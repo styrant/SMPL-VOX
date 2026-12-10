@@ -7,7 +7,7 @@ namespace ui
 {
 
 // ---------------------------------------------------------------- theme
-Theme Theme::make (bool light, float hue)
+Theme Theme::make (bool light, float hue, int contrast, bool dark2)
 {
     Theme t;
     const float h = hue / 360.0f;
@@ -28,6 +28,25 @@ Theme Theme::make (bool light, float hue)
         t.acc = Colour::fromHSL (h, 0.85f, 0.52f, 1.0f);
     }
     t.onAcc = Colours::white;
+    if (dark2 && ! light && contrast == 0)
+    {   // DARK 2: darker body, same control greys
+        t.bg = Colour (0xff08090b); t.panel = Colour (0xff0e0f12); t.well = Colour (0xff050507); t.sub = Colour (0xff0e0f12);
+    }
+    if (contrast > 0 && ! light)
+    {   // CONTRAST: pure black / white, 1.5 px outlines (control edges >= 3:1). SOFT: #121212 / #E6E6E6, less glare
+        const bool soft = contrast == 2;
+        const Colour b = soft ? Colour (0xff121212) : Colours::black;
+        t.bg = b; t.panel = b; t.well = b; t.ctl = b; t.seg = b; t.sub = b; t.knobA = b; t.knobB = b;
+        t.ink = soft ? Colour (0xffe6e6e6) : Colours::white;
+        t.dim = soft ? Colour (0xffb8b8b8) : Colour (0xffc8c8c8);
+        t.edge = soft ? Colour (0xff7a7a7a) : Colour (0xff8a8a8a);
+        t.mark = t.ink; t.ledOff = t.edge;
+        t.acc = soft ? Colour::fromHSL (h, 0.6f, 0.70f, 1.0f) : Colour::fromHSL (h, 1.0f, 0.72f, 1.0f);
+        auto lin = [] (float c) { return c <= 0.04045f ? c / 12.92f : std::pow ((c + 0.055f) / 1.055f, 2.4f); };
+        const float L = 0.2126f * lin (t.acc.getFloatRed()) + 0.7152f * lin (t.acc.getFloatGreen()) + 0.0722f * lin (t.acc.getFloatBlue());
+        t.onAcc = L > 0.179f ? Colours::black : Colours::white;   // whichever reads better on the accent
+        t.lw = 1.5f; t.hc = true;
+    }
     return t;
 }
 
@@ -162,7 +181,7 @@ public:
         g.setGradientFill (ColourGradient (th().knobA, c.x, r.getY() + s * 0.35f, th().knobB, c.x, r.getBottom() + s * 0.2f, true));
         g.fillEllipse (r);
         g.setColour (th().edge);
-        g.drawEllipse (r, 1.0f);
+        g.drawEllipse (r, 1.0f * th().lw);
 
         // arcs
         const float a0 = -MathConstants<float>::pi * 0.75f, a1 = MathConstants<float>::pi * 0.75f;
@@ -354,7 +373,7 @@ public:
         }
         g.restoreState();
         g.setColour (th().edge);
-        g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        g.drawRoundedRectangle (r, 6.0f, 1.0f * th().lw);
     }
 
     void mouseDown (const MouseEvent& e) override
@@ -392,7 +411,7 @@ public:
         const float wx = right ? 18.0f : 14.0f;
         const Rectangle<float> well (wx, kTop, 12, kWellH);
         g.setColour (th().well); g.fillRoundedRectangle (well, 6);
-        g.setColour (th().edge); g.drawRoundedRectangle (well.reduced (0.5f), 6, 1);
+        g.setColour (th().edge); g.drawRoundedRectangle (well.reduced (0.5f), 6, 1 * th().lw);
         const auto bar = well.reduced (2);
 
         // fill: one fixed gradient revealed from the bottom (green, yellow, amber, red)
@@ -498,7 +517,7 @@ public:
         g.setFont (uiFont (10.0f));
         g.drawText ("GAIN", r.removeFromBottom (18), Justification::centred);
         g.setColour (th().edge);
-        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f, 1.0f);
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f, 1.0f * th().lw);
     }
 };
 
@@ -579,7 +598,7 @@ public:
             }
         }
         g.setColour (th().edge);
-        g.drawRoundedRectangle (r, 8.0f, 1.0f);
+        g.drawRoundedRectangle (r, 8.0f, 1.0f * th().lw);
     }
 };
 
@@ -599,7 +618,7 @@ public:
         g.setColour (acc ? th().acc : th().ctl);
         g.fillEllipse (r);
         g.setColour (acc ? th().acc : (on ? th().dim : th().edge));
-        g.drawEllipse (r, 1.0f);
+        g.drawEllipse (r, 1.0f * th().lw);
         g.setColour (acc ? th().onAcc : (on ? th().ink : th().dim));
         const auto c = r.getCentre();
         const PathStrokeType st (1.7f, PathStrokeType::curved, PathStrokeType::rounded);
@@ -878,7 +897,7 @@ public:
     {
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         g.setColour (th().sub); g.fillRoundedRectangle (r, 10);
-        g.setColour (th().edge); g.drawRoundedRectangle (r, 10, 1);
+        g.setColour (th().edge); g.drawRoundedRectangle (r, 10, 1 * th().lw);
 
         // group headings in the module-title style, thin rules between groups
         g.setFont (uiFont (10.5f)); g.setColour (th().dim);
@@ -990,7 +1009,7 @@ public:
         g.setColour (state ? th().acc : th().seg);
         g.fillRoundedRectangle (r, 6.0f);
         g.setColour (state ? th().acc : th().edge);
-        g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        g.drawRoundedRectangle (r, 6.0f, 1.0f * th().lw);
         g.setColour (state ? th().onAcc : th().dim);
         g.setFont (uiFont (10.0f, true));
         g.drawText (state ? on : off, r, Justification::centred);
@@ -1043,7 +1062,7 @@ public:
         g.setGradientFill (ColourGradient (th().knobA, 0, cap.getY(), th().knobB, 0, cap.getBottom(), false));
         g.fillRoundedRectangle (cap, 4);
         g.setColour (th().edge);
-        g.drawRoundedRectangle (cap, 4, 1);
+        g.drawRoundedRectangle (cap, 4, 1 * th().lw);
         g.setColour (th().ink);
         g.fillRoundedRectangle (cx - 1, cap.getY() + 5, 2, 10, 1);
 
@@ -1115,7 +1134,7 @@ public:
         g.setGradientFill (ColourGradient (th().knobA, 0, cap.getY(), th().knobB, 0, cap.getBottom(), false));
         g.fillRoundedRectangle (cap, 4);
         g.setColour (th().edge);
-        g.drawRoundedRectangle (cap, 4, 1);
+        g.drawRoundedRectangle (cap, 4, 1 * th().lw);
         g.setColour (th().ink);
         g.fillRoundedRectangle (cap.getX() + 6, cy - 1, cap.getWidth() - 12, 2, 1);
 
@@ -1267,7 +1286,7 @@ class MeterBar final : public Component, Themed
 public:
     enum Mode { level, centre, reduction };
     MeterBar (SmplLvlEditor& e, Mode m, float maxDb, std::array<int, 5> scale) : Themed (e), mode (m), range (maxDb), ticks (scale) { setInterceptsMouseClicks (false, false); }
-    float value = 0; bool highlight = false;
+    float value = 0; bool highlight = false; float mark = -1;   // reduction: red limit line (dB), < 0 none
     bool allLabels = false, labels = true; String caption;   // LIMIT: label every tick, optional caption under the bar
     static constexpr int kBarW = 5;
 
@@ -1293,6 +1312,7 @@ public:
         if (mag >= peak) { peak = mag; peakT = now; } else if (now - peakT > 900) peak = jmax (mag, peak - 0.02f);
         float py = mode == level ? h * (1 - peak) : mode == reduction ? h * peak : (frac >= 0 ? h / 2 - peak * h / 2 : h / 2 + peak * h / 2);
         g.setColour (th().ink); g.fillRect (-1.0f, jlimit (0.0f, h - 2, py - 1), kBarW + 2.0f, 2.0f);
+        if (mode == reduction && mark >= 0 && mark < range) { g.setColour (Colour (0xffdd4444)); g.fillRect (-2.0f, jlimit (0.0f, h - 2, h * mark / range - 1), kBarW + 4.0f, 2.0f); }
         // labels to the right
         g.setColour (th().dim); g.setFont (uiFont (7.5f));
         for (int i = 0; labels && i < 5; i += allLabels ? 1 : 2)
@@ -1489,7 +1509,7 @@ public:
             g.drawText (names[i], b, Justification::centred);
         }
         g.restoreState();
-        g.setColour (th().edge); g.drawRoundedRectangle (r, 4.0f, 1.0f);
+        g.setColour (th().edge); g.drawRoundedRectangle (r, 4.0f, 1.0f * th().lw);
     }
     void mouseDown (const MouseEvent& e) override
     {
@@ -1522,7 +1542,7 @@ public:
             g.drawText (String (i + 1), b, Justification::centred);
         }
         g.restoreState();
-        g.setColour (th().edge); g.drawRoundedRectangle (r, 3.0f, 1.0f);
+        g.setColour (th().edge); g.drawRoundedRectangle (r, 3.0f, 1.0f * th().lw);
     }
     void mouseDown (const MouseEvent& e) override
     {
@@ -1537,15 +1557,16 @@ public:
     explicit LearnBtn (SmplLvlEditor& e) : Themed (e) { setMouseCursor (MouseCursor::PointingHandCursor); }
     std::function<bool()> isOn;
     std::function<void()> onClick;
+    std::function<String()> label;   // optional text while on
     void paint (Graphics& g) override
     {
         const bool on = isOn && isOn();
         const auto r = Rectangle<float> (0, 0, jmin (64.0f, (float) getWidth() - 2), 15).withCentre (getLocalBounds().toFloat().getCentre());
         const float a = on ? 0.7f + 0.3f * std::cos ((float) Time::getMillisecondCounter() * 0.0063f) : 1.0f;
         g.setColour ((on ? th().acc : th().seg).withMultipliedAlpha (a)); g.fillRoundedRectangle (r, 4);
-        if (! on) { g.setColour (th().edge); g.drawRoundedRectangle (r.reduced (0.5f), 4, 1); }
+        if (! on) { g.setColour (th().edge); g.drawRoundedRectangle (r.reduced (0.5f), 4, 1 * th().lw); }
         g.setColour (on ? th().onAcc : th().dim); g.setFont (uiFont (8.5f, true));
-        g.drawText ("LEARN", r, Justification::centred);
+        g.drawText (on && label ? label() : String ("LEARN"), r, Justification::centred);
     }
     void mouseDown (const MouseEvent&) override { if (onClick) onClick(); repaint(); }
 };
@@ -1562,7 +1583,7 @@ public:
         const auto r = getLocalBounds().toFloat().reduced (0.5f);
         const bool on = toggle && val > 0.5f;
         g.setColour (on ? th().acc : th().seg); g.fillRoundedRectangle (r, 3.5f);
-        if (! on) { g.setColour (th().edge); g.drawRoundedRectangle (r, 3.5f, 1.0f); }
+        if (! on) { g.setColour (th().edge); g.drawRoundedRectangle (r, 3.5f, 1.0f * th().lw); }
         g.setColour (on ? th().onAcc : toggle ? th().dim : th().ink); g.setFont (uiFont (7.5f, true));
         g.drawText (toggle ? String ("AUTO") : names[jlimit (0, names.size() - 1, roundToInt (val))], r, Justification::centred);
     }
@@ -1675,7 +1696,7 @@ public:
         static const char* nm[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
         const auto r = getLocalBounds().toFloat().reduced (0.5f);
         g.setColour (th().panel); g.fillRoundedRectangle (r, 10);
-        g.setColour (th().edge); g.drawRoundedRectangle (r, 10, 1);
+        g.setColour (th().edge); g.drawRoundedRectangle (r, 10, 1 * th().lw);
         const int key = curKey(), sc = curScale();
         auto paintKey = [&] (int pc, bool black)
         {
@@ -1686,7 +1707,7 @@ public:
             if (inS && ! on) { fill = th().sub; txt = th().dim.withAlpha (0.45f); }
             if (sel) { fill = th().acc; txt = th().onAcc; }
             g.setColour (fill); g.fillRoundedRectangle (kr, black ? 3.0f : 4.0f);
-            g.setColour (th().edge.darker (0.4f)); g.drawRoundedRectangle (kr, black ? 3.0f : 4.0f, 1);
+            g.setColour (th().edge.darker (0.4f)); g.drawRoundedRectangle (kr, black ? 3.0f : 4.0f, 1 * th().lw);
             g.setColour (txt); g.setFont (uiFont (black ? 9.0f : 11.0f));
             const auto tr = kr.withTrimmedTop (kr.getHeight() - (black ? 14.0f : 18.0f));
             g.drawText (nm[pc], tr, Justification::centred);
@@ -1703,7 +1724,7 @@ public:
         for (int pc : kBlack) paintKey (pc, true);
         static const char* sn[] = { "CHROMATIC", "MAJOR", "MINOR" };
         const auto sr = scaleRow();
-        g.setColour (th().edge); g.drawRoundedRectangle (sr, 5, 1);
+        g.setColour (th().edge); g.drawRoundedRectangle (sr, 5, 1 * th().lw);
         for (int i = 0; i < 3; ++i)
         {
             const auto c = segRect (i);
@@ -1807,7 +1828,7 @@ public:
     {
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         g.setColour (on ? th().acc : th().seg); g.fillRoundedRectangle (r, 5);
-        g.setColour (on ? th().acc : th().edge); g.drawRoundedRectangle (r, 5, 1);
+        g.setColour (on ? th().acc : th().edge); g.drawRoundedRectangle (r, 5, 1 * th().lw);
         g.setColour (on ? th().onAcc : th().dim); g.setFont (uiFont (10.5f, true));
         g.drawText (String::fromUTF8 ("\xce\x94"), r, Justification::centred);
     }
@@ -1834,7 +1855,7 @@ public:
         const float k = rad / 10;
         if (on) { g.setColour (th().acc.withAlpha (0.35f)); g.fillEllipse (c.x - rad - 2.5f, c.y - rad - 2.5f, 2 * rad + 5, 2 * rad + 5); }
         g.setColour (on ? th().acc : th().seg); g.fillEllipse (c.x - rad, c.y - rad, 2 * rad, 2 * rad);
-        g.setColour (on ? th().acc : th().edge); g.drawEllipse (c.x - rad + 0.5f, c.y - rad + 0.5f, 2 * rad - 1, 2 * rad - 1, 1);
+        g.setColour (on ? th().acc : th().edge); g.drawEllipse (c.x - rad + 0.5f, c.y - rad + 0.5f, 2 * rad - 1, 2 * rad - 1, 1 * th().lw);
         Path p;   // power symbol
         p.addCentredArc (c.x, c.y + 0.5f * k, 5 * k, 5 * k, 0, MathConstants<float>::pi * 0.22f, MathConstants<float>::pi * 1.78f, true);
         p.startNewSubPath (c.x, c.y - 6 * k); p.lineTo (c.x, c.y - 0.5f * k);
@@ -1869,7 +1890,7 @@ public:
         g.setColour (th().acc); g.fillRect (tr.getX(), jmin (cy, mid), tr.getWidth(), std::abs (cy - mid));
         auto cap = Rectangle<float> (tr.getCentreX() - capW / 2, cy - 5, capW, 10);
         g.setGradientFill (ColourGradient (th().knobA, 0, cap.getY(), th().knobB, 0, cap.getBottom(), false));
-        g.fillRoundedRectangle (cap, 3); g.setColour (th().edge); g.drawRoundedRectangle (cap, 3, 1);
+        g.fillRoundedRectangle (cap, 3); g.setColour (th().edge); g.drawRoundedRectangle (cap, 3, 1 * th().lw);
         g.setColour (th().dim); g.setFont (uiFont (getWidth() < 18 ? 6.0f : 7.0f));
         g.drawFittedText (label, Rectangle<float> (0, tr.getBottom() + 6, (float) getWidth(), 10).toNearestInt(), Justification::centred, 1, 0.7f);
     }
@@ -1982,6 +2003,11 @@ public:
     std::function<void (int)> onResPick;
     std::function<void (int, float)> onResHz, onResQ;
     std::function<void (int, bool)> onResGesture;
+    // ---- DE-ESS band: shaded lo..hi, edges draggable (edge 0 lo, 1 hi)
+    struct DsView { bool show = false; float lo = 4000, hi = 14000; } ds;
+    std::function<void (int, float)> onDsHz; std::function<void (int, bool)> onDsGesture;
+    int dsEdge (float x) const { if (! ds.show) return -1; const float a = std::abs (x - xHz (ds.lo)), b = std::abs (x - xHz (ds.hi)); return jmin (a, b) > 6 ? -1 : (a <= b ? 0 : 1); }
+    int dsDrag = -1;
     std::function<void()> onSugClick;
 
     // ---- LEARN: long-term input spectrum (signal above -50 dBFS); peak = most prominent 1/6 oct over its octave, 150 Hz..10 kHz
@@ -1990,18 +2016,20 @@ public:
     void startLearn (int b, float avoidHz) { learnBand = b; learnAvoid = avoidHz; std::fill (lacc.begin(), lacc.end(), 0.0); learnN = 0; learnSug = 0; }
     void stopLearn() { learnBand = -1; learnSug = 0; }
 
-    bool hitTest (int x, int y) override { return res.show && (bandAt ((float) x, (float) y, 9) >= 0 || onSug ((float) x, (float) y)); }
+    bool hitTest (int x, int y) override { return dsEdge ((float) x) >= 0 || res.show && (bandAt ((float) x, (float) y, 9) >= 0 || onSug ((float) x, (float) y)); }
     void mouseMove (const MouseEvent& e) override { setMouseCursor (hitTest (e.x, e.y) ? MouseCursor::PointingHandCursor : MouseCursor::NormalCursor); }
     void mouseDown (const MouseEvent& e) override
     {
+        dsDrag = dsEdge (e.position.x);
+        if (dsDrag >= 0) { if (onDsGesture) onDsGesture (dsDrag, true); return; }
         if (onSug (e.position.x, e.position.y)) { if (onSugClick) onSugClick(); return; }
         dragBand = bandAt (e.position.x, e.position.y, 9);
         if (dragBand < 0) return;
         if (onResPick) onResPick (dragBand);
         if (onResGesture) onResGesture (dragBand, true);
     }
-    void mouseDrag (const MouseEvent& e) override { if (dragBand >= 0 && onResHz) onResHz (dragBand, (float) jlimit (80.0, 12000.0, hzX (e.position.x))); }
-    void mouseUp (const MouseEvent&) override { if (dragBand >= 0 && onResGesture) onResGesture (dragBand, false); dragBand = -1; }
+    void mouseDrag (const MouseEvent& e) override { if (dsDrag >= 0) { if (onDsHz) onDsHz (dsDrag, (float) hzX (e.position.x)); return; } if (dragBand >= 0 && onResHz) onResHz (dragBand, (float) jlimit (80.0, 12000.0, hzX (e.position.x))); }
+    void mouseUp (const MouseEvent&) override { if (dsDrag >= 0) { if (onDsGesture) onDsGesture (dsDrag, false); dsDrag = -1; return; } if (dragBand >= 0 && onResGesture) onResGesture (dragBand, false); dragBand = -1; }
     void mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w) override
     {
         const int b = bandAt (e.position.x, e.position.y, 30);
@@ -2035,6 +2063,11 @@ public:
             {
                 for (int k = 1; k <= N / 2; ++k) { const double a = data[(size_t) k] / (N / 4.0); lacc[(size_t) k] += a * a * m; }
                 learnN += m;
+            }
+            if (learnBand == kShapeLearn)
+            {
+                if (learnN >= 3.0 * sr) { stopLearn(); int t; float lo, hi; shapeFit (t, lo, hi); if (onShapeLearned) onShapeLearned (t, lo, hi); }
+                pushed = 0; run (ringOut, magOut, cumOut); repaint(); return;
             }
             learnSug = pickPeak();
             if (learnN >= 3.0 * sr) { const int b = learnBand; const float hz = learnSug; stopLearn(); if (hz > 0 && onLearned) onLearned (b, hz); }
@@ -2080,13 +2113,22 @@ public:
             if (x == x0) tl.startNewSubPath (x, yt); else tl.lineTo (x, yt);
         }
         Path fill (in); fill.lineTo (x0 + W, y0 + H); fill.lineTo (x0, y0 + H); fill.closeSubPath();
-        g.setColour (th().ink.withAlpha (0.11f)); g.fillPath (fill);
-        g.setColour (th().ink); g.strokePath (out, PathStrokeType (1.3f));
+        g.setColour (th().ink.withAlpha (th().hc ? 0.3f : 0.11f)); g.fillPath (fill);
+        g.setColour (th().ink); g.strokePath (out, PathStrokeType (th().hc ? 2.0f : 1.3f));
         Path tf (tl); tf.lineTo (x0 + W, Yc (0)); tf.lineTo (x0, Yc (0)); tf.closeSubPath();
         g.setColour (th().acc.withAlpha (0.08f)); g.fillPath (tf);
-        g.setColour (th().acc); g.strokePath (tl, PathStrokeType (2.0f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setColour (th().acc); g.strokePath (tl, PathStrokeType (th().hc ? 2.5f : 2.0f, PathStrokeType::curved, PathStrokeType::rounded));
 
         if (res.show) paintRes (g, X, Yc, F, y0);
+        if (ds.show)
+        {
+            const auto pr = plot(); const float a = xHz (ds.lo), b = xHz (ds.hi);
+            g.setColour (th().acc.withAlpha (0.12f)); g.fillRect (a, pr.getY(), b - a, pr.getHeight());
+            g.setColour (th().acc); g.fillRect (a - 1, pr.getY(), 2.0f, pr.getHeight()); g.fillRect (b - 1, pr.getY(), 2.0f, pr.getHeight());
+            g.setFont (uiFont (8.0f));
+            g.drawText (String (ds.lo / 1000, 1) + "k", Rectangle<float> (a + 3, pr.getY() + 3, 36, 10), Justification::centredLeft);
+            g.drawText (String (ds.hi / 1000, 1) + "k", Rectangle<float> (b - 39, pr.getY() + 3, 36, 10), Justification::centredRight);
+        }
 
         // legend: bottom-right, on a translucent pill
         g.setFont (uiFont (9.0f));
@@ -2169,6 +2211,35 @@ private:
             g.drawText (res.sug >= 1000 ? String (res.sug / 1000, 1) + "K" : String (roundToInt (res.sug)), Rectangle<float> (x + 7, y0 + 1, 40, 11), Justification::centredLeft);
         }
     }
+
+public:
+    static constexpr int kShapeLearn = 9;   // learnBand value for SHAPE LEARN (RES uses 0 / 1)
+    std::function<void (int, float, float)> onShapeLearned;
+    float learnSecs() const { return (float) (learnN / sr); }
+    // SHAPE LEARN: closest measured target (octave levels vs pink, mean removed) + the voice's range (1/3 oct within 30 dB of its peak)
+    void shapeFit (int& tone, float& lo, float& hi) const
+    {
+        std::vector<double> c ((size_t) N / 2 + 2, 0.0);
+        for (int k = 0; k <= N / 2; ++k) c[(size_t) k + 1] = c[(size_t) k] + lacc[(size_t) k];
+        auto lvl = [&] (double f, double oct)
+        {
+            const int a = jmax (1, (int) std::floor (f * std::pow (2.0, -oct / 2) * N / sr)), b = jmin (N / 2, (int) std::ceil (f * std::pow (2.0, oct / 2) * N / sr));
+            return 10 * std::log10 ((c[(size_t) b + 1] - c[(size_t) a]) / (b - a + 1) + 1e-30) + 10 * std::log10 (f / 1000);
+        };
+        static constexpr double fb[8] = { 125, 250, 500, 1000, 2000, 4000, 8000, 12000 };
+        double L[8], m = 0; for (int i = 0; i < 8; ++i) { L[i] = lvl (fb[i], 1.0); m += L[i] / 8; }
+        double best = 1e30; tone = 3;
+        for (int t = 3; t < smpl::Engine::kNumTargets; ++t)
+        {
+            double d[8], dm = 0; for (int i = 0; i < 8; ++i) { d[i] = smpl::Engine::targetOffsetDb (t, fb[i]); dm += d[i] / 8; }
+            double e = 0; for (int i = 0; i < 8; ++i) { const double x = (L[i] - m) - (d[i] - dm); e += x * x; }
+            if (e < best) { best = e; tone = t; }
+        }
+        double pk = -1e30; for (double f = 40; f <= 18000; f *= std::pow (2.0, 1.0 / 12)) pk = jmax (pk, lvl (f, 1.0 / 3));
+        lo = 20; for (double f = 20; f <= 2000; f *= std::pow (2.0, 1.0 / 12)) if (lvl (f, 1.0 / 3) > pk - 30) { lo = (float) f; break; }
+        hi = 20000; for (double f = 20000; f >= 1000; f /= std::pow (2.0, 1.0 / 12)) if (lvl (f, 1.0 / 3) > pk - 30) { hi = (float) f; break; }
+    }
+private:
 
     float pickPeak() const
     {
@@ -2286,14 +2357,14 @@ public:
         g.setColour (th().panel);
         g.fillRoundedRectangle (r, 10);
         g.setColour (th().edge);
-        g.drawRoundedRectangle (r, 10, 1);
+        g.drawRoundedRectangle (r, 10, 1 * th().lw);
 
         g.setFont (uiFont (12.0f));
         g.setColour (th().dim);
         g.drawText ("Theme", Rectangle<float> (12, 12, 80, 20), Justification::centredLeft);
-        g.drawText ("Size", Rectangle<float> (12, 44, 80, 20), Justification::centredLeft);
-        g.drawText ("Labels", Rectangle<float> (12, 76, 80, 20), Justification::centredLeft);
-        g.drawText ("Accent hue", Rectangle<float> (12, 108, 120, 16), Justification::centredLeft);
+        g.drawText ("Size", Rectangle<float> (12, 66, 80, 20), Justification::centredLeft);
+        g.drawText ("Labels", Rectangle<float> (12, 98, 80, 20), Justification::centredLeft);
+        g.drawText ("Accent hue", Rectangle<float> (12, 130, 120, 16), Justification::centredLeft);
 
         // labels seg
         const auto ls = labRect();
@@ -2308,7 +2379,7 @@ public:
             g.drawText (i == 0 ? "OFF" : "ON", b, Justification::centred);
         }
         g.setColour (th().edge);
-        g.drawRect (ls, 1.0f);
+        g.drawRect (ls, 1.0f * th().lw);
 
         // size seg
         const auto zs = sizeRect();
@@ -2323,22 +2394,24 @@ public:
             g.drawText (StringArray { "S", "M", "L", "XL" }[i], b, Justification::centred);
         }
         g.setColour (th().edge);
-        g.drawRect (zs, 1.0f);
+        g.drawRect (zs, 1.0f * th().lw);
 
         // theme seg
         const auto seg = segRect();
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < 5; ++i)
         {
-            auto b = seg.withWidth (seg.getWidth() / 2).translated (i * seg.getWidth() / 2, 0);
-            const bool sel = (i == 1) == ed.isLight();
+            auto b = Rectangle<float> (seg.getX() + (i % 3) * seg.getWidth() / 3, seg.getY() + (i / 3) * seg.getHeight() / 2, seg.getWidth() / 3, seg.getHeight() / 2);
+            const bool sel = i == ed.themeMode();
             g.setColour (sel ? th().acc : th().seg);
             g.fillRect (b);
             g.setColour (sel ? th().onAcc : th().dim);
-            g.setFont (uiFont (10.0f, true));
-            g.drawText (i == 0 ? "DARK" : "LIGHT", b, Justification::centred);
+            g.setFont (uiFont (9.0f, true));
+            g.drawText (StringArray { "DARK", "DARK 2", "LIGHT", "CONTRAST", "SOFT" }[i], b, Justification::centred);
+            if (i >= 3) { g.setColour (th().edge); g.fillRect (b.getX(), b.getY(), b.getWidth(), 1.0f); }
+            if (i % 3) { g.setColour (th().edge); g.fillRect (b.getX(), b.getY(), 1.0f, b.getHeight()); }
         }
         g.setColour (th().edge);
-        g.drawRect (seg, 1.0f);
+        g.drawRect (seg, 1.0f * th().lw);
 
         // hue bar
         const auto hb = hueRect();
@@ -2354,17 +2427,17 @@ public:
 
         // updates
         g.setColour (th().edge);
-        g.fillRect (12.0f, 158.0f, (float) getWidth() - 24, 1.0f);
+        g.fillRect (12.0f, 180.0f, (float) getWidth() - 24, 1.0f);
         g.setColour (th().dim);
         g.setFont (uiFont (11.0f));
-        g.drawText ("Version " + UpdateCheck::installedVersion(), Rectangle<float> (12, 166, (float) getWidth() - 24, 16), Justification::centredLeft);
+        g.drawText ("Version " + UpdateCheck::installedVersion(), Rectangle<float> (12, 188, (float) getWidth() - 24, 16), Justification::centredLeft);
         const auto b = updRect();
         const auto st = upd.getState();
         const bool hot = st == UpdateCheck::available;
         g.setColour (hot ? th().acc : th().seg);
         g.fillRoundedRectangle (b, 5);
         g.setColour (hot ? th().acc : th().edge);
-        g.drawRoundedRectangle (b, 5, 1);
+        g.drawRoundedRectangle (b, 5, 1 * th().lw);
         g.setColour (hot ? th().onAcc : st == UpdateCheck::failed ? th().warn : th().ink);
         g.setFont (uiFont (10.0f, true));
         const String t = st == UpdateCheck::checking ? "CHECKING..."
@@ -2385,7 +2458,7 @@ public:
             return;
         }
         const auto seg = segRect();
-        if (seg.contains (e.position)) { ed.setView (e.position.x > seg.getCentreX(), ed.getHue()); return; }
+        if (seg.contains (e.position)) { { const int m = jlimit (0, 2, (int) ((e.position.x - seg.getX()) / seg.getWidth() * 3)) + (e.position.y > seg.getCentreY() ? 3 : 0); if (m < 5) ed.setThemeMode (m); } repaint(); return; }
         const auto zs = sizeRect();
         const auto ls = labRect();
         if (ls.contains (e.position)) { ed.setLabels (e.position.x > ls.getCentreX()); repaint(); return; }
@@ -2402,11 +2475,11 @@ public:
     }
 
 private:
-    Rectangle<float> segRect() const { return { (float) getWidth() - 12 - 100, 12, 100, 20 }; }
-    Rectangle<float> sizeRect() const { return { (float) getWidth() - 12 - 120, 44, 120, 20 }; }
-    Rectangle<float> labRect() const { return { (float) getWidth() - 12 - 100, 76, 100, 20 }; }
-    Rectangle<float> hueRect() const { return { 14, 132, (float) getWidth() - 28, 10 }; }
-    Rectangle<float> updRect() const { return { 12, 188, (float) getWidth() - 24, 22 }; }
+    Rectangle<float> segRect() const { return { (float) getWidth() - 12 - 168, 12, 168, 40 }; }
+    Rectangle<float> sizeRect() const { return { (float) getWidth() - 12 - 120, 66, 120, 20 }; }
+    Rectangle<float> labRect() const { return { (float) getWidth() - 12 - 100, 98, 100, 20 }; }
+    Rectangle<float> hueRect() const { return { 14, 154, (float) getWidth() - 28, 10 }; }
+    Rectangle<float> updRect() const { return { 12, 210, (float) getWidth() - 24, 22 }; }
     static constexpr float kSizes[4] = { 0.8f, 1.0f, 1.25f, 1.5f };
     bool draggingHue = false;
     UpdateCheck upd;
@@ -2432,7 +2505,7 @@ public:
     {
         auto r = getLocalBounds().toFloat();
         g.setColour (th().well); g.fillRoundedRectangle (r, 8);
-        g.setColour (th().edge); g.drawRoundedRectangle (r.reduced (0.5f), 8, 1);
+        g.setColour (th().edge); g.drawRoundedRectangle (r.reduced (0.5f), 8, 1 * th().lw);
         g.setColour (th().dim); g.setFont (uiFont (13.0f, true));
         g.drawText ("<", prevRect(), Justification::centred);
         g.drawText (">", nextRect(), Justification::centred);
@@ -2533,7 +2606,7 @@ public:
     {
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         g.setColour (th().well); g.fillRoundedRectangle (r, 8);
-        g.setColour (th().edge); g.drawRoundedRectangle (r, 8, 1);
+        g.setColour (th().edge); g.drawRoundedRectangle (r, 8, 1 * th().lw);
         const char* t[2] = { "MIX", "FX" };
         g.setFont (uiFont (11.0f, true));
         for (int i = 0; i < 2; ++i)
@@ -2584,7 +2657,7 @@ public:
     {
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         g.setColour (th().well); g.fillRoundedRectangle (r, 8);
-        g.setColour (th().edge); g.drawRoundedRectangle (r, 8, 1);
+        g.setColour (th().edge); g.drawRoundedRectangle (r, 8, 1 * th().lw);
         const float cy = r.getCentreY();
         const bool live = param != nullptr;
         const auto led = ledRect();
@@ -2638,7 +2711,7 @@ public:
     {
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         g.setColour (th().well); g.fillRoundedRectangle (r, 5);
-        g.setColour (isMouseOverOrDragging() ? th().edge.brighter (0.3f) : th().edge); g.drawRoundedRectangle (r, 5, 1);
+        g.setColour (isMouseOverOrDragging() ? th().edge.brighter (0.3f) : th().edge); g.drawRoundedRectangle (r, 5, 1 * th().lw);
         const String v = fmt (val);
         g.setFont (uiFont (8.0f)); const float lw = GlyphArrangement::getStringWidth (g.getCurrentFont(), label);
         g.setFont (uiFont (10.0f, true)); const float vw = GlyphArrangement::getStringWidth (g.getCurrentFont(), v);
@@ -2728,7 +2801,7 @@ public:
     {
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         g.setColour (th().well); g.fillRoundedRectangle (r, 8);
-        g.setColour (th().edge.brighter (0.25f)); g.drawRoundedRectangle (r, 8, 1);
+        g.setColour (th().edge.brighter (0.25f)); g.drawRoundedRectangle (r, 8, 1 * th().lw);
         for (int i = 0; i < (int) items.size(); ++i)
         {
             const auto row = Rectangle<float> (4, 4.0f + i * kRowH, kW - 8.0f, (float) kRowH);
@@ -2802,7 +2875,7 @@ public:
             const auto b = cell (i).toFloat().reduced (0.5f);
             const bool on = i == idx;
             g.setColour (on ? th().acc : th().seg); g.fillRoundedRectangle (b, 6);
-            g.setColour (on ? th().acc : th().edge); g.drawRoundedRectangle (b, 6, 1);
+            g.setColour (on ? th().acc : th().edge); g.drawRoundedRectangle (b, 6, 1 * th().lw);
             g.setColour (on ? th().onAcc : th().dim); g.setFont (uiFont (10.5f, true));
             g.drawFittedText (names[i], b.toNearestInt().reduced (3, 0), Justification::centred, 1, 0.8f);
         }
@@ -2821,6 +2894,48 @@ private:
     StringArray names; int cols; ParameterAttachment att; int idx = 0;
 };
 
+// ---------------------------------------------------------------- pills for one group of styles (SHAPE: the noise or the vocal targets)
+class GroupPills final : public Component, Themed
+{
+public:
+    GroupPills (SmplLvlEditor& e, RangedAudioParameter& p, StringArray n, std::vector<int> starts)
+        : Themed (e), prm0 (&p), names (std::move (n)), st (std::move (starts)), att (p, [this] (float v) { idx = roundToInt (v); repaint(); }, nullptr)
+    { att.sendInitialUpdate(); setMouseCursor (MouseCursor::PointingHandCursor); }
+    RangedAudioParameter* prm0;
+    static constexpr int kCols = 5, kCellW = 76, kRowH = 24, kGap = 4;
+    void paint (Graphics& g) override
+    {
+        const auto [a, b] = range();
+        for (int i = a; i < b; ++i)
+        {
+            const auto c = cell (i - a, b - a).toFloat().reduced (0.5f);
+            const bool on = i == idx;
+            g.setColour (on ? th().acc : th().seg); g.fillRoundedRectangle (c, 6);
+            g.setColour (on ? th().acc : th().edge); g.drawRoundedRectangle (c, 6, 1 * th().lw);
+            g.setColour (on ? th().onAcc : th().dim); g.setFont (uiFont (10.0f, true));
+            g.drawFittedText (names[i], c.toNearestInt().reduced (3, 0), Justification::centred, 1, 0.8f);
+        }
+    }
+    void mouseDown (const MouseEvent& e) override
+    {
+        if (paramMenu (ed, *this, e, prm0)) return;
+        const auto [a, b] = range();
+        for (int i = a; i < b; ++i) if (cell (i - a, b - a).contains (e.getPosition())) { att.setValueAsCompleteGesture ((float) i); return; }
+    }
+private:
+    std::pair<int, int> range() const
+    {
+        size_t g = 0; for (size_t k = 1; k < st.size(); ++k) if (idx >= st[k]) g = k;
+        return { st[g], g + 1 < st.size() ? st[g + 1] : names.size() };
+    }
+    Rectangle<int> cell (int j, int n) const
+    {
+        const int row = j / kCols, inRow = jmin (kCols, n - row * kCols), w = inRow * kCellW + (inRow - 1) * kGap;
+        return { (getWidth() - w) / 2 + (j % kCols) * (kCellW + kGap), row * (kRowH + kGap), kCellW, kRowH };
+    }
+    StringArray names; std::vector<int> st; ParameterAttachment att; int idx = 0;
+};
+
 // ---------------------------------------------------------------- header: focus | grid view switch
 class ViewToggle final : public Component, Themed
 {
@@ -2832,7 +2947,7 @@ public:
     {
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         g.setColour (th().ctl); g.fillRoundedRectangle (r, 9);
-        g.setColour (th().edge); g.drawRoundedRectangle (r, 9, 1);
+        g.setColour (th().edge); g.drawRoundedRectangle (r, 9, 1 * th().lw);
         for (int k = 0; k < 2; ++k)
         {
             const auto b = Rectangle<float> (r.getX() + k * r.getWidth() / 2, r.getY(), r.getWidth() / 2, r.getHeight()).reduced (2.5f);
@@ -2893,7 +3008,7 @@ public:
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         const bool bk = flipped && (anim < 0 || anim >= 0.5f);
         g.setColour (bk ? th().bg.interpolatedWith (th().sub, 0.4f) : th().sub); g.fillRoundedRectangle (r, 12);
-        g.setColour (dragging ? th().acc : th().edge); g.drawRoundedRectangle (r, 12, 1);
+        g.setColour (dragging ? th().acc : th().edge); g.drawRoundedRectangle (r, 12, 1 * th().lw);
         g.setFont (uiFont (10.5f));
         float w = 0; for (auto ch : title) { const float cw = GlyphArrangement::getStringWidth (g.getCurrentFont(), String::charToString (ch)); w += ch == ' ' ? cw * 0.5f : cw + 2; }
         g.setColour (titleHover || dragging ? th().acc : th().ink);
@@ -3010,11 +3125,14 @@ public:
     {
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         g.setColour (selected ? th().ctl : th().sub); g.fillRoundedRectangle (r, 9);
-        g.setColour (selected || dragging ? th().acc : th().edge); g.drawRoundedRectangle (r, 9, selected ? 1.5f : 1.0f);
-        const float a = on && ! greyAll ? 1.0f : 0.45f;
+        const bool dash = th().hc && (! on || greyAll) && ! selected && ! dragging;
+        if (dash) { Path p; p.addRoundedRectangle (r, 9); Path d; const float dl[] = { 4.0f, 3.0f }; PathStrokeType (th().lw).createDashedStroke (d, p, dl, 2); g.setColour (th().edge); g.fillPath (d); }
+        else { g.setColour (selected || dragging ? th().acc : th().edge); g.drawRoundedRectangle (r, 9, (selected ? (th().hc ? 2.5f : 1.5f) : 1.0f) * (selected ? 1.0f : th().lw)); }
+        const float a = on && ! greyAll ? 1.0f : th().hc ? 0.75f : 0.45f;
         const auto led = ledR().toFloat().reduced (3);
         if (on && ! greyAll) { g.setColour ((soloed ? th().warn : th().acc).withAlpha (0.35f)); g.fillEllipse (led.expanded (2)); }
-        g.setColour (on ? (soloed ? th().warn : th().acc) : th().ledOff); g.fillEllipse (led);
+        if (th().hc && ! on) { g.setColour (th().edge); g.drawEllipse (led.reduced (1), th().lw); }
+        else { g.setColour (on ? (soloed ? th().warn : th().acc) : th().ledOff); g.fillEllipse (led); }
         if (! ed.getLabels())
         {
             const float x0 = (float) ledR().getRight() + 4, avail = (float) getWidth() - x0 - 6;
@@ -3143,7 +3261,7 @@ StringArray styleNamesOf (int base)
     switch (base)
     {
         case smpl::kGate: return { "Smooth", "Hard" };  case smpl::kShape: return kTones;  case smpl::kDeEss: return { "Smart", "Smart 2", "Manual" };
-        case smpl::kComp: return { "Classic", "76", "1B", "2B", "XV" };  case smpl::kEq: return { "Clean", "Smooth", "Vintage" };
+        case smpl::kComp: return { "Classic", "76", "1B", "2B", "XV", "Pro" };  case smpl::kEq: return { "Clean", "Smooth", "Vintage" };
         case smpl::kSat: return { "Clean", "Even", "Odd", "Crush", "Tube", "Class A", "Model B" };  case smpl::kTune: return { "Chromatic", "Major", "Minor" };
         case smpl::kLimit: return { "Vocal", "Clip", "Hybrid" };
         case kStereoU: return { "Width", "Haas" };  case kDimU: return { "Chorus", "Flanger", "Phaser" };  case kDlyU: return { "Stereo", "Ping-pong" };  case kRevU: return { "Free", "Sync" };
@@ -3190,7 +3308,7 @@ public:
             const auto b = Rectangle<float> (r.getX() + i * w, r.getY(), w, r.getHeight()).reduced (1);
             const bool on = i == cur;
             g.setColour (on ? th().acc : th().seg); g.fillRoundedRectangle (b, 6);
-            g.setColour (on ? th().acc : th().edge); g.drawRoundedRectangle (b, 6, 1);
+            g.setColour (on ? th().acc : th().edge); g.drawRoundedRectangle (b, 6, 1 * th().lw);
             g.setColour (on ? th().onAcc : th().dim); g.setFont (uiFont (11.0f, true)); g.drawText (labels[i], b, Justification::centred);
         }
     }
@@ -3213,7 +3331,9 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     hue = (float) prefs->getDoubleValue ("hue", 350.0);
     scale = jlimit (kMinScale, kMaxScale, (float) prefs->getDoubleValue ("scale", 1.0));
     labels = prefs->getBoolValue ("labels", false);
-    th = ui::Theme::make (light, hue);
+    contrast = light ? 0 : jlimit (0, 2, prefs->getIntValue ("contrast", 0));
+    dark2 = ! light && contrast == 0 && prefs->getBoolValue ("dark2", false);
+    th = ui::Theme::make (light, hue, contrast, dark2);
     content.setSize (kW, kH);
 
     auto& s = proc.apvts;
@@ -3298,9 +3418,12 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
         auto setP = [this] (const String& id, float v) { auto* pp = proc.apvts.getParameter (id); pp->beginChangeGesture(); pp->setValueNotifyingHost (pp->convertTo0to1 (v)); pp->endChangeGesture(); };
         auto learned = [this, setP] (int b, float hz) { setP (ids::res (b, 0), hz); setP (ids::res (b, 3), 3.0f); setResTab (b); };
         spectrum->onLearned = learned;
+        spectrum->onShapeLearned = [this, setP] (int tone, float lo, float hi) { setP (ids::tone, (float) tone); setP (ids::shapeLo, lo); setP (ids::shapeHi, hi); };
         spectrum->onSugClick = [this, learned] { const int b = spectrum->learnBand; const float hz = spectrum->learnSug; spectrum->stopLearn(); if (b >= 0 && hz > 0) learned (b, hz); };
         spectrum->onResPick = [this] (int b) { if (b != resTab) setResTab (b); };
         spectrum->onResGesture = [this] (int b, bool begin) { auto* pp = proc.apvts.getParameter (ids::res (b, 0)); if (begin) pp->beginChangeGesture(); else pp->endChangeGesture(); };
+        spectrum->onDsHz = [this] (int e, float hz) { const bool two = sel == smpl::kDeEss2; auto* pp = proc.apvts.getParameter (String (e ? ids::deessHi : ids::deessLo) + (two ? "2" : "")); pp->setValueNotifyingHost (pp->convertTo0to1 (hz)); };
+        spectrum->onDsGesture = [this] (int e, bool begin) { const bool two = sel == smpl::kDeEss2; auto* pp = proc.apvts.getParameter (String (e ? ids::deessHi : ids::deessLo) + (two ? "2" : "")); if (begin) pp->beginChangeGesture(); else pp->endChangeGesture(); };
         spectrum->onResHz = [this] (int b, float hz) { auto* pp = proc.apvts.getParameter (ids::res (b, 0)); pp->setValueNotifyingHost (pp->convertTo0to1 (hz)); };
         spectrum->onResQ = [this, setP] (int b, float k) { const float q = proc.apvts.getRawParameterValue (ids::res (b, 1))->load(); setP (ids::res (b, 1), jlimit (1.0f, 16.0f, q * k)); };
     }
@@ -3507,8 +3630,7 @@ void SmplLvlEditor::buildFace (int uid, int kind, ui::Face& f)
         if (stId != nullptr)
         {
             const auto names = styleNamesOf (base);
-            if (base == smpl::kShape) { style = f.add (std::make_unique<ModeSwitch> (*this, P (stId), names)); shapeColours (*style); }
-            else list = f.add (std::make_unique<StyleList> (*this, P (stId), names, names.size()));
+            if (base != smpl::kShape) list = f.add (std::make_unique<StyleList> (*this, P (stId), names, names.size()));
         }
         if (base == smpl::kTune)
         {   // key + excluded notes: the same switch as on the card, opens the key picker
@@ -3521,20 +3643,18 @@ void SmplLvlEditor::buildFace (int uid, int kind, ui::Face& f)
         focusBox->title = titleOf (uid);
         float tw = 0;   // title width as FocusBox draws it (spaced)
         { const auto fnt = uiFont (14.0f, true); for (auto ch : focusBox->title) { const float w = GlyphArrangement::getStringWidth (fnt, String::charToString (ch)); tw += ch == ' ' ? w * 0.5f : w + 2.0f; } }
-        auto* shapeSw = base == smpl::kShape ? style : nullptr;
         const int nStyles = list != nullptr ? styleNamesOf (base).size() : 0;
-        left = [pw, dl, tabs, list, keySw, shapeSw, tw, nStyles] (Rectangle<int>& r)
+        left = [pw, dl, tabs, list, keySw, tw, nStyles] (Rectangle<int>& r)
         {
             const int H = FocusBox::kBarH;
             int x = 22 + roundToInt (tw) + 14;
             if (dl) { dl->setBounds (x, (H - 16) / 2, 22, 16); x += 30; }
             pw->setBounds (x, (H - 28) / 2, 28, 28);
             int rx = r.getRight() - 16;
-            if (list) { const int w = nStyles * 74; rx -= w; list->setBounds (rx, (H - 24) / 2, w, 24); rx -= 14; }
-            if (shapeSw) { rx -= 170; shapeSw->setBounds (rx, (H - 30) / 2, 170, 30); rx -= 14; }
+            if (list) { const int w = nStyles * 74; list->setBounds (r.getCentreX() - w / 2, (H - 24) / 2, w, 24); }
             if (keySw) { rx -= 150; keySw->setBounds (rx, (H - 30) / 2, 150, 30); rx -= 14; }
             if (tabs) { rx -= 64; tabs->setBounds (rx, (H - 24) / 2, 64, 24); }
-            r = r.withTrimmedTop (H).withWidth (r.getWidth() - FocusBox::kLeftW);
+            r = r.withTrimmedTop (H);
         };
     }
     // the per-module part lays out 'body'; the style row sits under it on the card front
@@ -3659,11 +3779,20 @@ void SmplLvlEditor::buildFace (int uid, int kind, ui::Face& f)
                 auto* hidden = f.add (std::make_unique<ModeSwitch> (*this, P (ids::tone), kTones), false);
                 shapeColours (*hidden);
                 auto* tg = f.add (std::make_unique<GroupToggle> (*this, *hidden, StringArray { "NOISE", "VOCAL" }));
-                body = [k, tg, adv, split, kHero] (Rectangle<int> r) mutable
+                auto* gp = f.add (std::make_unique<GroupPills> (*this, P (ids::tone), kTones, std::vector<int> { 0, 3 }));
+                auto* lb = f.add (std::make_unique<LearnBtn> (*this));
+                lb->setComponentID ("shapeLearn");
+                lb->isOn = [this] { return spectrum->learnBand == Spectrum::kShapeLearn; };
+                lb->label = [this] { return String (spectrum->learnSecs(), 1) + " s"; };
+                lb->onClick = [this] { if (spectrum->learnBand == Spectrum::kShapeLearn) spectrum->stopLearn(); else spectrum->startLearn (Spectrum::kShapeLearn, 0.0f); };
+                f.ticks.push_back ([lb] { lb->repaint(); });
+                body = [k, tg, gp, lb, adv, split, kHero] (Rectangle<int> r) mutable
                 {
                     auto a = split (r, 0.42f);
-                    const int cx = a.getCentreX() - 30, cy = a.getCentreY();
-                    centre (k, cx, cy - kHero / 2 - 12, kHero + 24, kHero + 24); tg->setBounds (cx + kHero / 2 + 22, cy - 30, 48, 56);
+                    const int ph = 2 * GroupPills::kRowH + GroupPills::kGap, top = a.getCentreY() - (kHero + 24 + 10 + ph) / 2, cx = a.getCentreX() - 30;
+                    centre (k, cx, top, kHero + 24, kHero + 24); tg->setBounds (cx + kHero / 2 + 22, top + (kHero + 24) / 2 - 28, 48, 56);
+                    lb->setBounds (cx + kHero / 2 + 12, top + (kHero + 24) / 2 + 34, 68, 20);
+                    gp->setBounds (a.getX() + 4, top + kHero + 34, a.getWidth() - 8, ph);
                     adv[0]->setBounds (r.getCentreX() - 80, r.getY() + 34, 160, 26);
                     gridPlace ({ adv.begin() + 1, adv.end() }, r.withTrimmedTop (70).withTrimmedBottom (10), 3, 86, 96);
                 };
@@ -3683,11 +3812,35 @@ void SmplLvlEditor::buildFace (int uid, int kind, ui::Face& f)
             auto* mode = raw (ids::deessMode);
             f.ticks.push_back ([a, th_, mode] { const bool smart = mode->load() < 1.5f; if (a->isVisible() != smart) { a->setVisible (smart); th_->setVisible (! smart); } });
             auto* mb = meterBar (MeterBar::reduction, 12.0f, { 0, -3, -6, -9, -12 }, [&t, two] { return (two ? t.deessGr2 : t.deessGr).load(); });
-            body = [a, th_, mb, kHero, kMet] (Rectangle<int> r)
+            if (! focus)
             {
-                const int cx = r.getCentreX() - 14, cy = r.getCentreY();
-                centre (a, cx, cy - kHero / 2 - 12, kHero + 24, kHero + 24); th_->setBounds (a->getBounds());
-                mb->setBounds (cx + kHero / 2 + 20, cy - kMet / 2, 26, kMet);
+                body = [a, th_, mb, kHero, kMet] (Rectangle<int> r)
+                {
+                    const int cx = r.getCentreX() - 14, cy = r.getCentreY();
+                    centre (a, cx, cy - kHero / 2 - 12, kHero + 24, kHero + 24); th_->setBounds (a->getBounds());
+                    mb->setBounds (cx + kHero / 2 + 20, cy - kMet / 2, 26, kMet);
+                };
+                break;
+            }
+            auto* rgRaw = raw (ids::deessRange);
+            f.ticks.push_back ([mb, rgRaw] { mb->mark = rgRaw->load() >= 23.95f ? -1.0f : rgRaw->load(); });
+            const int kS = focus ? 56 : 44;
+            auto hzF = [] (float v) { return String (v / 1000.0f, 1) + "k"; };
+            auto* lo = knob (P (ids::deessLo), "FREQ LO", kS, [p = &P (ids::deessLo), hzF] (float v) { return hzF (p->convertFrom0to1 (v)); });
+            auto* hi = knob (P (ids::deessHi), "FREQ HI", kS, [p = &P (ids::deessHi), hzF] (float v) { return hzF (p->convertFrom0to1 (v)); });
+            auto* rg = knob (P (ids::deessRange), "RANGE", kS, [p = &P (ids::deessRange)] (float v) { return String (p->convertFrom0to1 (v), 1) + " dB"; });
+            SegButtons* bs[3] = { seg (P (ids::deessBandS), { "WIDE", "SPLIT" }), seg (P (ids::deessBand2), { "WIDE", "SPLIT" }), seg (P (ids::deessBandM), { "WIDE", "SPLIT" }) };
+            for (int m = 0; m < 3; ++m) showIf ({ bs[m] }, [mode, m] { return roundToInt (mode->load()) == m; });
+            body = [a, th_, mb, lo, hi, rg, bs, kHero, kMet, kS] (Rectangle<int> r)
+            {
+                const int cx = r.getCentreX(), cy = r.getCentreY();
+                const int hx = cx - 150, kx = cx + 20, rx = cx + 110, mx = cx + 175;
+                centre (a, hx, cy - kHero / 2 - 24, kHero + 24, kHero + 24); th_->setBounds (a->getBounds());
+                for (auto* b : bs) b->setBounds (hx - 50, cy + kHero / 2 + 8, 100, 20);
+                centre (lo, kx, cy - kS - 30, kS + 20, kS + 34);
+                centre (hi, kx, cy + 8, kS + 20, kS + 34);
+                centre (rg, rx, cy - kS / 2 - 12, kS + 20, kS + 34);
+                mb->setBounds (mx, cy - kMet / 2, 26, kMet);
             };
             break;
         }
@@ -4212,8 +4365,10 @@ void SmplLvlEditor::setView (bool l, float h)
 {
     light = l;
     hue = h;
-    th = ui::Theme::make (light, hue);
+    th = ui::Theme::make (light, hue, contrast, dark2);
     prefs->setValue ("light", light);
+    prefs->setValue ("contrast", contrast);
+    prefs->setValue ("dark2", dark2);
     prefs->setValue ("hue", (double) hue);
     prefs->saveIfNeeded();
     gridVp->getVerticalScrollBar().setColour (ScrollBar::thumbColourId, th.edge.brighter (0.4f));
@@ -4272,7 +4427,7 @@ void SmplLvlEditor::layoutContent()
     linkBtn->setBounds (W - kPad - 28 - 72, 20, 28, 28);
     deltaBtn->setBounds (W - kPad - 28 - 108, 20, 28, 28);
     viewToggle->setBounds (W - kPad - 28 - 108 - 12 - 76, 20, 76, 28);
-    viewPopup->setBounds (kPad, 54, 230, 222);
+    viewPopup->setBounds (kPad, 54, 230, 244);
 
     chainRows = jmax (1, (int) (cells().size() + kTileCols - 1) / kTileCols);
     const int chainH = chainRows * tileRowH (labels) + (chainRows - 1) * 6, tileY = kH - 16 - chainH, focusY = tileY - 10 - kFocusH;
@@ -4373,8 +4528,14 @@ void SmplLvlEditor::timerCallback()
                 rqOn[(size_t) b] = resOn && v.gr[b] > 0.01f;
                 if (rqOn[(size_t) b]) rq[(size_t) b].peak (sr, v.hz[b], -v.gr[b], v.q[b]);
             }
-            if (! resOn && spectrum->learnBand >= 0) spectrum->stopLearn();
+            if (! resOn && (spectrum->learnBand == 0 || spectrum->learnBand == 1)) spectrum->stopLearn();
             v.sug = spectrum->learnBand == resTab ? spectrum->learnSug : 0.0f;
+        }
+        {
+            auto& d = spectrum->ds;
+            const bool two = sel == smpl::kDeEss2;
+            d.show = view == 0 && (sel == smpl::kDeEss || two) && order.has (sel);
+            if (d.show) { const String sf = two ? "2" : ""; d.lo = s.getRawParameterValue (String (ids::deessLo) + sf)->load(); d.hi = s.getRawParameterValue (String (ids::deessHi) + sf)->load(); }
         }
         spectrum->tonal = [=] (double f)
         {

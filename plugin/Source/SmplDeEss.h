@@ -52,18 +52,14 @@ public:
         red.assign ((size_t) N / 2 + 1, 0.0);
         binHz = sr / N;
         kBody0 = bin (500); kBody1 = bin (3000);
-        kSib0 = bin (3200); kSibFull = bin (4500); kSibTop = bin (std::min (12000.0, sr * 0.42)); kSib1 = bin (std::min (15000.0, sr * 0.45));
+        bandLo = -1; setBand (curLo, curHi);
         relCoef = 1 - std::exp (-H / (0.025 * sr));
         baseCoef = 1 - std::exp (-H / (1.5 * sr));
-        hp[0].hp (sr, 5000); hp[1].hp (sr, 5000);
         envA = 1 - std::exp (-1.0 / (0.0005 * sr)); envR = std::exp (-1.0 / (0.04 * sr));
         look = std::max (1, N - (int) (0.002 * sr));
         // SMART 2: wideband de-esser fitted to a reference capture (threshold stepped 0..-60 dB, steady and burst sibilance,
         // tones, pink; 0.20 dB rms gain error). Side-chain 6th-order HP 4087 Hz + 2nd-order LP 11.6 kHz, 2.15 ms power
         // detector, soft knee (R 3.86, knee 28.6 dB), 1.84 ms attack / 2.91 ms release, 1 ms look-ahead.
-        { const double q6[3] = { 0.51764, 0.70711, 1.93185 };
-          for (int k = 0; k < 3; ++k) s2f[k].set (sr, kS2Hp, q6[k], true);
-          s2f[3].set (sr, std::min (kS2Lp, 0.45 * sr), 0.70711, false); }
         s2D = 1 - std::exp (-1.0 / (0.00215 * sr)); s2A = 1 - std::exp (-1.0 / (0.001844 * sr)); s2R = 1 - std::exp (-1.0 / (0.002912 * sr));
         look2 = std::clamp (N - (int) std::lround (0.001 * sr), 1, N);
         reset();
@@ -80,15 +76,39 @@ public:
         count = 0; dpos = 0; baseline = 0; haveBase = false; active = false; bandRed = 0;
         env = 0; mGain = 0; mix = 1; hp[0].reset(); hp[1].reset();
         for (auto& f : s2f) f.reset();
-        s2E = 0; s2G = 0; w2 = 0;
+        s2E = 0; s2G = 0; w2 = 0; wideRed = 0;
+        for (auto& f : bpf) f.reset();
+        sw = 0;
+    }
+
+    // sibilance band: lo 2-10 kHz, hi 6-16 kHz (4 k / 14 k = the original fixed bands of every mode)
+    void setBand (double lo, double hi)
+    {
+        lo = std::clamp (lo, 2000.0, 10000.0); hi = std::clamp (std::max (hi, lo * 1.5), 6000.0, 16000.0);
+        curLo = lo; curHi = hi;
+        if (lo == bandLo && hi == bandHi) return;
+        bandLo = lo; bandHi = hi;
+        const int o0 = kSib0, o1 = kSib1;
+        kSib0 = bin (lo * 0.8); kSibFull = bin (lo * 1.125); kSibTop = bin (std::min (hi * 6.0 / 7.0, sr * 0.42)); kSib1 = bin (std::min (hi * 15.0 / 14.0, sr * 0.45));
+        kSibFull = std::max (kSibFull, kSib0 + 1); kSibTop = std::max (kSibTop, kSibFull + 1); kSib1 = std::max (kSib1, kSibTop);
+        if (! red.empty()) for (int k = std::min (o0, kSib0); k <= std::max (o1, kSib1) && k < (int) red.size(); ++k) if (k < kSib0 || k > kSib1) red[(size_t) k] = 0;
+        const double mhz = 5000 * lo / 4000;
+        hp[0].hp (sr, mhz); hp[1].hp (sr, mhz);
+        const double q6[3] = { 0.51764, 0.70711, 1.93185 };
+        for (int k = 0; k < 3; ++k) s2f[k].set (sr, kS2Hp * lo / 4000, q6[k], true);
+        s2f[3].set (sr, std::min (kS2Lp * hi / 14000, 0.45 * sr), 0.70711, false);
+        for (int c = 0; c < kMaxCh; ++c) { bpf[c * 2].set (sr, lo, 0.70711, true); bpf[c * 2 + 1].set (sr, std::min (hi, 0.45 * sr), 0.70711, false); }
     }
 
     int latency() const { return N; }
     double reductionDb() const { return smartNow ? bandRed : (w2 > 0.5 ? s2G : mGain); }
 
     // amount 0..1 (smart, smart 2); thresholdDb (manual); mode 0 Smart, 1 Smart 2 (fitted wideband), 2 Manual.
-    inline void process (double* x, int numCh, double amount, double thresholdDb, int mode)
+    // rangeDb caps the reduction (>= 24 = no cap); split[mode]: true = only the band is turned down.
+    inline void process (double* x, int numCh, double amount, double thresholdDb, int mode, double rangeDb = 24, const bool* split = nullptr)
     {
+        rng = rangeDb; splitS = split ? split[0] : true;
+        const bool splitW = split ? (mode == 1 ? split[1] : mode == 2 ? split[2] : (w2 > 0.5 ? split[1] : split[2])) : false;
         const bool smart = mode == 0;
         smartNow = smart;
         // delay line (manual path, and keeps both modes time-aligned)
@@ -116,7 +136,7 @@ public:
         const double h = std::abs (hp[1].run (hp[0].run (mono)));
         env = h > env ? env + (h - env) * envA : env * envR;
         const double L = 20 * std::log10 (env + 1e-9);
-        const double gr = std::min (20.0, std::max (0.0, (L - thresholdDb) * 0.75));
+        const double gr = std::min (std::min (20.0, rng), std::max (0.0, (L - thresholdDb) * 0.75));
         mGain = gr > mGain ? mGain + (gr - mGain) * 0.3 : mGain + (gr - mGain) * (1 - envR);
         // ---- smart 2: fitted wideband path (amount 0..1 -> the reference's threshold 0..-60 dB)
         {
@@ -129,17 +149,21 @@ public:
             const double o = 10 * std::log10 (s2E + 1e-20) - (kS2Kthr * (-60.0 * std::clamp (amount, 0.0, 1.0)) + kS2Off);
             const double sl = 1 - 1 / kS2R;
             const double t = 2 * o < -kS2W ? 0.0 : (2 * o > kS2W ? o * sl : sl * (o + kS2W / 2) * (o + kS2W / 2) / (2 * kS2W));
-            s2G += (t - s2G) * (t > s2G ? s2A : s2R);
+            s2G += (std::min (t, rng < 24 ? rng : 1e9) - s2G) * (std::min (t, rng < 24 ? rng : 1e9) > s2G ? s2A : s2R);
             if (amount <= 0) s2G = 0;
         }
         w2 = mode == 1 ? std::min (1.0, w2 + 1.0 / (0.01 * sr)) : std::max (0.0, w2 - 1.0 / (0.01 * sr));
         const double mg = std::pow (10.0, -(mGain * (1 - w2) + s2G * w2) / 20);
+        sw = splitW ? std::min (1.0, sw + 1.0 / (0.01 * sr)) : std::max (0.0, sw - 1.0 / (0.01 * sr));
 
         // ---- 10 ms crossfade between modes
         mix = smart ? std::min (1.0, mix + 1.0 / (0.01 * sr)) : std::max (0.0, mix - 1.0 / (0.01 * sr));
         for (int c = 0; c < numCh; ++c)
         {
-            const double m = dly[c][(size_t) rd] * mg;
+            const double d = dly[c][(size_t) rd];
+            double m = d * mg;
+            if (sw > 0) { const double b = bpf[c * 2 + 1].run (bpf[c * 2].run (d)); m = m * (1 - sw) + (d - b + b * mg) * sw; }
+            else { bpf[c * 2].run (d); bpf[c * 2 + 1].run (d); }
             x[c] = mix >= 1 ? ys[c] : (mix <= 0 ? m : ys[c] * mix + m * (1 - mix));
         }
         dpos = (dpos + 1) % (N + 1);
@@ -240,18 +264,22 @@ private:
             if (k < kSibFull) edge = double (k - kSib0) / std::max (1, kSibFull - kSib0);
             else if (k > kSibTop) edge = 1 - double (k - kSibTop) / std::max (1, kSib1 - kSibTop);
             const double wb = std::clamp (1 + (10 * std::log10 (P[(size_t) k] + 1e-30) - meanDb) / 10, 0.4, 1.6);
-            const double t = target * wb * edge;
+            const double t = std::min (target * wb * edge, rng);
             double& r = red[(size_t) k];
             r = t > r ? t : r + (t - r) * relCoef;                                  // attack: immediate (frame lookahead); release ~25 ms
             sum += r; ++cnt;
         }
         bandRed = cnt ? sum / cnt : 0;
+        { const double t = std::min (target, rng); wideRed = t > wideRed ? t : wideRed + (t - wideRed) * relCoef; }
+        if (! splitS) bandRed = wideRed;
+        const double wg = std::pow (10.0, -wideRed / 20);
 
         // ---- apply, resynthesise, overlap-add
         for (int c = 0; c < numCh; ++c)
         {
             auto& S = spec[c];
-            for (int k = kSib0; k <= kSib1; ++k)
+            if (! splitS) for (int k = 0; k < N; ++k) S[(size_t) k] *= wg;
+            else for (int k = kSib0; k <= kSib1; ++k)
             {
                 const double g = std::pow (10.0, -red[(size_t) k] / 20);
                 S[(size_t) k] *= g;
@@ -278,6 +306,9 @@ private:
     double relCoef = 0.1, baseCoef = 0.001, baseline = 0, bandRed = 0;
     bool haveBase = false, active = false, smartNow = true;
     HP hp[2];
+    std::array<Bq, 2 * kMaxCh> bpf {};
+    double curLo = 4000, curHi = 14000, bandLo = -1, bandHi = -1, rng = 24, wideRed = 0, sw = 0;
+    bool splitS = true;
     double envA = 0, envR = 0, env = 0, mGain = 0, mix = 1;
 };
 

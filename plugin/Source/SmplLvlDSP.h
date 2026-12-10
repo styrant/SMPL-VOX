@@ -218,6 +218,8 @@ struct Params
     float deessAmount = 0;        // smart mode, 0..1
     float deessThreshDb = -35;    // manual mode
     int   deessMode = 0;          // 0 Smart (spectral), 1 Smart 2 (fitted wideband), 2 Manual (threshold)
+    float deessRange = 24, deessLo = 4000, deessHi = 14000;   // max reduction (>= 24 none), sibilance band
+    bool  deessSplit[3] { true, false, false };               // per mode: band only vs wideband
     float eqCutHz = 0;            // EQ CUT high-pass, 0 = off
     float eqHcutHz = 0;           // EQ HCUT low-pass, 0 = off
     float eqLowDb = 0, eqMidDb = 0, eqHighDb = 0, eqLoHz = 120, eqMidHz = 1500, eqHiHz = 5500;
@@ -239,7 +241,7 @@ struct Params
     bool  shapeDynamic = false; // false = learn the average and apply a slow, near-static EQ
     float compDb = 0;           // one-knob compressor amount (dB of drive into the curve); 0 = off
     bool  compAutoGain = true;  // remove the compressor's built-in makeup and hold the loudness steady
-    int   compChar = 0;         // 0 = Classic (original one-knob curve), 1 = 76 (FET-style median), 2 = 1B (fast tube opto-style), 3 = 2B (slower attack), 4 = XV (fast one-knob vocal comp)
+    int   compChar = 0;         // 0 = Classic (original one-knob curve), 1 = 76 (FET-style median), 2 = 1B (fast tube opto-style), 3 = 2B (slower attack), 4 = XV (fast one-knob vocal comp), 5 = Pro (soft-knee vocal comp, threshold = -amount)
     bool  bypass = false;
     bool  matchedBypass = false;  // hear the dry input at the processed loudness (processing keeps running)
     int   delta = 0;              // 0 off, 1 whole plugin (processed - dry), 2 + module id: that module's output - its input
@@ -425,7 +427,7 @@ public:
                         case kShape:  if (shOn) shapeModule (x, numCh, ea); break;
                         case kEq:     runEqCut (inst, x, numCh); runEqHcut (inst, x, numCh); EQ->process (x, numCh, q.eqLowDb, q.eqMidDb, q.eqHighDb, q.eqLoHz, q.eqMidHz, q.eqHiHz, q.eqMode, q.eqAir, q.airMode); break;
                         case kSat:    satModule (x, numCh, q); break;
-                        case kDeEss:  DS->process (x, numCh, q.deessAmount, q.deessThreshDb, q.deessMode); break;
+                        case kDeEss:  DS->setBand (q.deessLo, q.deessHi); DS->process (x, numCh, q.deessAmount, q.deessThreshDb, q.deessMode, q.deessRange, q.deessSplit); break;
                         case kComp:   compModule (x, numCh, q, compOnI[inst]); break;
                         case kTune:   tuner.process (x, numCh); break;
                         case kRes:    resEq.process (x, numCh, p.res.data()); break;
@@ -697,6 +699,7 @@ private:
     //   4..12 genres: median change the reference applies to 10 vocal stems at Amount 100 %, full edge / boost / cut range
     //   3 Uni-Vox: median across plugins (Nectar5, SmartEQ, magic.CURVE = median of the 9 genre curves; old magic.CURVE captures dropped).  v4 (4 Dec 2026, shapetarget/univox_v4.py); v3 used noise captures:
     //     -1.6 -2.2 0.7 2.2 2.0 2.7 2.5 0.8.  Was "Vocal": -2.0 -1.0 0.4 1.0 1.1 0.2 0.1 -1.3
+public:
     static constexpr int kNumTargets = 13;
     static double targetOffsetDb (int t, double hz)
     {
@@ -717,6 +720,7 @@ private:
         for (int i = 0; i < 8; ++i) if (std::abs (hz - f[i]) < 1) return d[t - 3][i];
         return 0;
     }
+private:
 
     // ---------------- one-knob compressor ----------------
     // Calibrated against 20-setting captures of the reference (static curve fitted to 0.003 dB; dynamics fitted to its
@@ -909,7 +913,7 @@ private:
     {
         const double tp = truePeak (x, numCh);
         const int L = compLA + 1;
-        if (p.compChar >= 1 && p.compChar <= 4)
+        if (p.compChar >= 1 && p.compChar <= 5)
         {   // fitted characters (76, 1B): no lookahead; linked sample-peak detector on the delayed (output-aligned) audio
             double pk = 0;
             for (int c = 0; c < numCh; ++c)
@@ -920,7 +924,7 @@ private:
                 pk = std::max (pk, std::abs (x[c]));
             }
             C->cDPos = (C->cDPos + 1) % L;
-            const double cg = on ? compFitted (pk, p, p.compChar == 4 ? kXV : p.compChar == 3 ? k2B : p.compChar == 2 ? k1B : k76) : 1.0;
+            const double cg = on ? compFitted (pk, p, p.compChar == 5 ? kPro : p.compChar == 4 ? kXV : p.compChar == 3 ? k2B : p.compChar == 2 ? k1B : k76) : 1.0;
             for (int c = 0; c < numCh; ++c) x[c] *= cg;
             return;
         }
@@ -968,6 +972,11 @@ private:
                 return kXVLevel[i - 1] + (kXVLevel[i] - kXVLevel[i - 1]) * (D - kXVDrive[i - 1]) / (kXVDrive[i] - kXVDrive[i - 1]);
         return kXVLevel[n - 1];
     }
+    // Pro: fitted to a soft-knee vocal compressor (vocal style, fixed attack/release), threshold 0..-60 dB stepped, plugin-as-run
+    // (no lookahead), its own auto makeup removed before fitting: 0.49 dB RMS on the gain envelopes. Drive = kProDoff + kProDs * amount.
+    static constexpr FitChar kPro { 0.000456, 0.0001, 0.447252, 1.226168, -1.638652, 0.329409, 0.523635, 0.003092, 0.090917, 6.716509, 30.729557, 1.0, 60.0 };
+    static constexpr double kProDoff = -1.076761, kProDs = 1.011512;
+    static double proLevel (double amt) { const double t = -amt; return 0.0013888889 * t * t - 0.2083333333 * t + 0.64; }   // its makeup at threshold -amt (auto gain off)
     static constexpr FitChar k2B { 0.0037897, 0.0001, 0.00209925, 0.181908, 0.658202, 0.381875, 0.224847, 0.0044459, 0.02189, 3.67901, 32.6373, 13.2, 33.5 };
     static double grFitted (double overDb, const FitChar& k)   // soft-knee gain reduction (dB, >= 0) for the detector level above threshold
     {
@@ -978,7 +987,7 @@ private:
     }
     inline double compFitted (double pk, const Params& p, const FitChar& k)
     {
-        const double D = p.compDb;
+        const double D = &k == &kPro ? kProDoff + kProDs * p.compDb : p.compDb;
         if (pk >= C->cEf) C->cEf = pk; else C->cEf *= std::exp (-1.0 / (k.fastRelS * sr));
         const double fd = 20 * std::log10 (C->cEf + 1e-9);
         if (fd > C->cEs) C->cEs += (fd - C->cEs) / (k.chargeS * sr);
@@ -994,6 +1003,7 @@ private:
         double net = -C->cGr;
         if (p.compAutoGain) net += grFitted (kAutoRefPeakDb + D, k);   // same fixed loudness compensation as the Classic curve
         else if (&k == &kXV) net += xvLevel (D);
+        else if (&k == &kPro) net += proLevel (p.compDb);
         C->cNet = net;
         return std::pow (10.0, net / 20);
     }

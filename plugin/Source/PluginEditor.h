@@ -9,7 +9,8 @@ namespace ui
 struct Theme
 {
     juce::Colour bg, panel, edge, ink, dim, ok, warn, well, ctl, seg, sub, knobA, knobB, mark, ledOff, acc, onAcc;
-    static Theme make (bool light, float hue);
+    float lw = 1.0f; bool hc = false;   // outline scale; contrast modes
+    static Theme make (bool light, float hue, int hcMode = 0, bool dark2 = false);   // hcMode 1 CONTRAST, 2 SOFT; dark2: darker body greys
 };
 
 class Knob;
@@ -70,6 +71,8 @@ public:
     const ui::Theme& theme() const { return th; }
     void setView (bool light, float hue);
     bool isLight() const { return light; }
+    int themeMode() const { return contrast > 0 ? 2 + contrast : light ? 2 : dark2 ? 1 : 0; }   // 0 DARK 1 DARK 2 2 LIGHT 3 CONTRAST 4 SOFT
+    void setThemeMode (int m) { contrast = m >= 3 ? m - 2 : 0; dark2 = m == 1; setView (m == 2, hue); }
     float getHue() const { return hue; }
     float getUiScale() const { return scale; }
     void setUiScale (float s) { scale = s; layoutSize(); }
@@ -98,7 +101,7 @@ private:
     int chainRows = 1;
     bool ready = false;
     ui::Theme th;
-    bool light = false;
+    bool light = false, dark2 = false; int contrast = 0;
     float hue = 350.0f;
     std::unique_ptr<juce::PropertiesFile> prefs;
 

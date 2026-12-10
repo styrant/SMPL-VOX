@@ -192,12 +192,12 @@ int main (int argc, char** argv)
     snap (juce::String (argv[2]) + "_promote.png");
     proc.setOrder (smpl::kDefaultOrder);
     feed (300);
-    // the theme popup (hidden child sized 230 x 222): show it for a second snapshot
+    // the theme popup (hidden child sized 230 x 244): show it for a second snapshot
     std::function<void (juce::Component&)> openPopup = [&] (juce::Component& c)
     {
         for (auto* k : c.getChildren())
         {
-            if (! k->isVisible() && k->getWidth() == 230 && k->getHeight() == 222) { k->setVisible (true); k->toFront (false); }
+            if (! k->isVisible() && k->getWidth() == 230 && k->getHeight() == 244) { k->setVisible (true); k->toFront (false); }
             openPopup (*k);
         }
     };

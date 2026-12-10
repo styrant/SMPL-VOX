@@ -8,7 +8,7 @@ namespace ids
     inline constexpr auto inGain = "inGain", outGain = "outGain", level = "level", gate = "gate", gateMode = "gateMode",
                           lowCut = "lowCut", lcSlope = "lcSlope", hiCut = "hiCut", hcSlope = "hcSlope", shape = "shape", tone = "tone",
                           target = "target", shapeSpeed = "shapeSpeed", shapeBoost = "shapeBoost", shapeCut = "shapeCut", shapeDynamic = "shapeDynamic", shapeLo = "shapeLo", shapeHi = "shapeHi",
-                          comp = "comp", compAuto = "compAuto", compChar = "compChar", deess = "deess", deessThresh = "deessThresh", deessMode = "deessMode", bypass = "bypass", matchBypass = "matchBypass",
+                          comp = "comp", compAuto = "compAuto", compChar = "compChar", deess = "deess", deessThresh = "deessThresh", deessMode = "deessMode", deessRange = "deessRange", deessLo = "deessLo", deessHi = "deessHi", deessBandS = "deessBandS", deessBand2 = "deessBand2", deessBandM = "deessBandM", bypass = "bypass", matchBypass = "matchBypass",
                           eqLow = "eqLow", eqMid = "eqMid", eqHigh = "eqHigh", eqLoHz = "eqLoHz", eqMidHz = "eqMidHz", eqHiHz = "eqHiHz", eqChar = "eqChar", eqAir = "eqAir", airMode = "airMode",
                           sat = "sat", satMode = "satMode", satLo = "satLo", satHi = "satHi", satTrim = "satTrim", satMix = "satMix", satQ = "satQ", delta = "delta", stereo = "stereo", stereoOn = "onStereo", stereoMode = "stereoMode", haasMs = "haasMs", dimOn = "onDim", dimType = "dimType", dimMode = "dimMode", dimRate = "dimRate", dimDepth = "dimDepth", dimFb = "dimFb", dimMix = "dimMix", dlyOn = "onDly", dlySync = "dlySync", dlyNote = "dlyNote", dlyMs = "dlyMs", dlyPing = "dlyPing", dlyFb = "dlyFb", dlyMix = "dlyMix", dlyPreLo = "dlyPreLo", dlyPreHi = "dlyPreHi", dlyPostLo = "dlyPostLo", dlyPostHi = "dlyPostHi", revOn = "onRev", revSize = "revSize", revDecay = "revDecay", revPre = "revPre", revDamp = "revDamp", revMix = "revMix", revPreLo = "revPreLo", revPreHi = "revPreHi", revPostLo = "revPostLo", revPostHi = "revPostHi", revSync = "revSync", revDecayNote = "revDecayNote", revPreNote = "revPreNote", eqCut = "eqCut", eqHcut = "eqHcut", tuneTime = "tuneTime", tuneMix = "tuneMix", tuneKey = "tuneKey", tuneScale = "tuneScale", tuneHum = "tuneHum", tuneFormant = "tuneFormant";
     // TUNE per-note: tuneNote0..11 on/off (pitch class from C), tuneBias0..11 None / Up / Down
@@ -112,6 +112,7 @@ private:
         std::atomic<float>* eqLow; std::atomic<float>* eqMid; std::atomic<float>* eqHigh; std::atomic<float>* eqLoHz; std::atomic<float>* eqMidHz; std::atomic<float>* eqHiHz; std::atomic<float>* eqChar;
         std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* delta; std::atomic<float>* satLo; std::atomic<float>* satHi; std::atomic<float>* satTrim; std::atomic<float>* satMix; std::atomic<float>* eqAir; std::atomic<float>* airMode; std::atomic<float>* satQ;
     } raw {};
+    std::atomic<float>* deX[2][6] {};   // range, lo, hi, band S / 2 / M
     std::atomic<float>* stereoAmt = nullptr; std::atomic<float>* stereoOn = nullptr;   // FX
     std::array<std::atomic<float>*, smpl::kNumModules> modOn {};
     struct Inst
