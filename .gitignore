@@ -6,3 +6,5 @@ dist-private/
 # local backups
 *.bak
 *.pre_cleanup
+
+*.bak-*
